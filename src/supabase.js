@@ -35,7 +35,7 @@ export function joinRoomChannel(roomCode, onMessage) {
   const channel = supabase.channel(`room:${roomCode}`);
 
   channel.on('broadcast', { event: '*' }, (payload) => {
-    if (onMessage) onMessage(payload.payload.data);
+    if (onMessage && payload.payload) onMessage(payload.payload);
   });
 
   return {

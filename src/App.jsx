@@ -49,6 +49,7 @@ export default function App() {
   const currentPlayerRef = useRef(currentPlayer);
   const applyMessageRef = useRef(null);
   const modeRef = useRef(mode);
+  const processingRef = useRef(false);
   const { callLLM } = useLLM();
 
   useEffect(() => {
@@ -88,6 +89,7 @@ export default function App() {
         setPlayers(prev => prev.filter(p => p.id !== message.playerId));
         break;
       case 'game:start':
+        processingRef.current = false;
         setPhase(PHASES.TASK);
         setMode(message.mode);
         setChallenge(message.challenge);
@@ -108,6 +110,10 @@ export default function App() {
       case 'prompt:submit':
         if (cur?.isHost) {
           roundDataRef.current.prompts[message.playerId] = message.prompt;
+          const submittedCount = Object.keys(roundDataRef.current.prompts).length;
+          if (submittedCount >= players.length) {
+            if (processPromptsRef.current) processPromptsRef.current();
+          }
         }
         break;
       case 'round:processing':
@@ -142,6 +148,7 @@ export default function App() {
         setScores(message.scores);
         break;
       case 'round:next':
+        processingRef.current = false;
         setRound(message.round);
         setPhase(PHASES.TASK);
         setMode(message.mode);
@@ -172,8 +179,9 @@ export default function App() {
 
   // Handle incoming Supabase messages
   const handleMessage = useCallback((message) => {
+    if (!message) return;
     if (message.type === 'prompt:submit' && message.senderId === currentPlayer?.id) return;
-    applyMessage(message, currentPlayer);
+    if (applyMessageRef.current) applyMessageRef.current(message, currentPlayer);
   }, [currentPlayer]);
   
   // Broadcast message
@@ -309,6 +317,8 @@ export default function App() {
   // Host: Process all prompts
   const processPrompts = useCallback(async () => {
     if (!currentPlayer?.isHost) return;
+    if (processingRef.current) return;
+    processingRef.current = true;
 
     setPhase(PHASES.PROCESSING);
     broadcast({ type: 'round:processing' });
@@ -342,8 +352,9 @@ export default function App() {
 
     if (currentPlayer?.isHost) {
       roundDataRef.current.prompts[currentPlayer.id] = trimmed;
-      if (processSingleRef.current) {
-        processSingleRef.current(currentPlayer.id, currentPlayer.name, trimmed);
+      const submittedCount = Object.keys(roundDataRef.current.prompts).length;
+      if (submittedCount >= players.length) {
+        if (processPromptsRef.current) processPromptsRef.current();
       }
     }
   };
