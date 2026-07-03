@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { joinRoomChannel, generateRoomCode, generatePlayerId, generatePlayerName } from './supabase';
 import { useLLM } from './hooks/useLLM';
-import { getRandomTasks } from './utils/tasks';
+import { getModeForRound } from './utils/modes';
+import { generateChallenge } from './utils/promptGenerator';
 import { tallyVotes, findTie, generateTiebreakerPrompt, parseTiebreakerResponse } from './utils/scoring';
 
 const PHASES = { LOBBY: 'lobby', TASK: 'task', PROMPTING: 'prompting', PROCESSING: 'processing', RESULTS: 'results', VOTING: 'voting', SCORES: 'scores', FINISHED: 'finished' };
@@ -27,7 +28,9 @@ export default function App() {
   const [players, setPlayers] = useState([]);
   const [currentPlayer, setCurrentPlayer] = useState(null);
   const [phase, setPhase] = useState(PHASES.LOBBY);
-  const [task, setTask] = useState(null);
+  const [mode, setMode] = useState(null);
+  const [challenge, setChallenge] = useState('');
+  const [seedWords, setSeedWords] = useState([]);
   const [prompt, setPrompt] = useState('');
   const [timeLeft, setTimeLeft] = useState(60);
   const [results, setResults] = useState([]);
@@ -39,19 +42,25 @@ export default function App() {
   const [processingProgress, setProcessingProgress] = useState(0);
   const [showTask, setShowTask] = useState(false);
   const [promptSubmitted, setPromptSubmitted] = useState(false);
+  const [generatingChallenge, setGeneratingChallenge] = useState(false);
   
   const channelRef = useRef(null);
   const processPromptsRef = useRef(null);
   const currentPlayerRef = useRef(currentPlayer);
   const applyMessageRef = useRef(null);
+  const modeRef = useRef(mode);
   const { callLLM } = useLLM();
 
   useEffect(() => {
     currentPlayerRef.current = currentPlayer;
   }, [currentPlayer]);
+
+  useEffect(() => {
+    modeRef.current = mode;
+  }, [mode]);
   
   // Store for round data
-  const roundDataRef = useRef({ prompts: {}, results: {}, votes: [], gameScores: {}, gameTasks: [], processed: new Set() });
+  const roundDataRef = useRef({ prompts: {}, results: {}, votes: [], gameScores: {}, processed: new Set() });
   
   // Timer for prompting phase
   useEffect(() => {
@@ -64,7 +73,7 @@ export default function App() {
     return () => clearInterval(timer);
   }, [phase, timeLeft, currentPlayer]);
   
-  // Apply message state changes (plain fn, no useCallback — kept fresh via ref)
+  // Apply message state changes
   function applyMessage(message, cp) {
     const cur = cp || currentPlayerRef.current;
     switch (message.type) {
@@ -80,7 +89,9 @@ export default function App() {
         break;
       case 'game:start':
         setPhase(PHASES.TASK);
-        setTask(message.task);
+        setMode(message.mode);
+        setChallenge(message.challenge);
+        setSeedWords(message.seedWords);
         setRound(message.round);
         roundDataRef.current.prompts = {};
         roundDataRef.current.results = {};
@@ -133,7 +144,9 @@ export default function App() {
       case 'round:next':
         setRound(message.round);
         setPhase(PHASES.TASK);
-        setTask(message.task);
+        setMode(message.mode);
+        setChallenge(message.challenge);
+        setSeedWords(message.seedWords);
         setResults([]);
         setVotes([]);
         setPrompt('');
@@ -152,12 +165,12 @@ export default function App() {
     }
   }
 
-  // Keep ref fresh so host game functions can call latest applyMessage
+  // Keep ref fresh
   useEffect(() => {
     applyMessageRef.current = applyMessage;
   });
 
-  // Handle incoming Supabase messages (skip own echoes for prompt:submit)
+  // Handle incoming Supabase messages
   const handleMessage = useCallback((message) => {
     if (message.type === 'prompt:submit' && message.senderId === currentPlayer?.id) return;
     applyMessage(message, currentPlayer);
@@ -167,6 +180,31 @@ export default function App() {
   const broadcast = useCallback((message) => {
     if (channelRef.current) channelRef.current.broadcast({ ...message, senderId: currentPlayer?.id });
   }, [currentPlayer]);
+
+  // Generate challenge for a round and broadcast it
+  const generateAndBroadcastChallenge = async (roundNum) => {
+    const m = getModeForRound(roundNum);
+    setGeneratingChallenge(true);
+    try {
+      const { words, challenge: ch } = await generateChallenge(
+        m.id, room.hostEndpoint, room.hostModel, room.hostApiKey
+      );
+      setGeneratingChallenge(false);
+      const startMsg = { type: 'game:start', round: roundNum, mode: m, challenge: ch, seedWords: words };
+      applyMessageRef.current(startMsg);
+      broadcast(startMsg);
+
+      setTimeout(() => {
+        const promptingMsg = { type: 'round:prompting' };
+        applyMessageRef.current(promptingMsg);
+        broadcast(promptingMsg);
+      }, 4000);
+    } catch (err) {
+      setGeneratingChallenge(false);
+      console.error('Failed to generate challenge:', err);
+      alert('Failed to generate challenge. Make sure your LLM is running and try again.');
+    }
+  };
   
   // Test LLM connection
   const handleTestEndpoint = async () => {
@@ -221,20 +259,9 @@ export default function App() {
   
   // Host: Start game
   const handleStartGame = () => {
-    const tasks = getRandomTasks(totalRounds);
-    roundDataRef.current.gameTasks = tasks;
     roundDataRef.current.gameScores = {};
     for (const p of players) roundDataRef.current.gameScores[p.id] = 0;
-
-    const startMsg = { type: 'game:start', round: 1, task: tasks[0] };
-    applyMessageRef.current(startMsg);
-    broadcast(startMsg);
-
-    setTimeout(() => {
-      const promptingMsg = { type: 'round:prompting' };
-      applyMessageRef.current(promptingMsg);
-      broadcast(promptingMsg);
-    }, 3000);
+    generateAndBroadcastChallenge(1);
   };
   
   // Host: Send a single prompt to the LLM
@@ -243,19 +270,25 @@ export default function App() {
     if (roundDataRef.current.processed.has(playerId)) return;
     roundDataRef.current.processed.add(playerId);
 
+    const currentMode = modeRef.current;
+
     if (phase !== PHASES.PROCESSING) {
       setPhase(PHASES.PROCESSING);
       broadcast({ type: 'round:processing' });
     }
 
     try {
-        const response = await callLLM(room.hostEndpoint, room.hostModel, task.systemPrompt, playerPrompt, room.hostApiKey, room.hostEnableThinking);
-      const result = { playerId, playerName, prompt: playerPrompt, response, renderMode: task.renderMode || 'text' };
+      const response = await callLLM(
+        room.hostEndpoint, room.hostModel,
+        currentMode.systemPrompt, playerPrompt,
+        room.hostApiKey, room.hostEnableThinking
+      );
+      const result = { playerId, playerName, prompt: playerPrompt, response, renderMode: currentMode.renderMode };
       setResults(prev => [...prev, result]);
       broadcast({ type: 'round:result', ...result });
     } catch (err) {
       console.error(`Failed for ${playerName}:`, err);
-      const result = { playerId, playerName, prompt: playerPrompt, response: '[Error: Model failed to respond]', renderMode: task.renderMode || 'text' };
+      const result = { playerId, playerName, prompt: playerPrompt, response: '[Error: Model failed to respond]', renderMode: currentMode.renderMode };
       setResults(prev => [...prev, result]);
       broadcast({ type: 'round:result', ...result });
     }
@@ -266,14 +299,14 @@ export default function App() {
       broadcast({ type: 'round:results-ready' });
       setPhase(PHASES.RESULTS);
     }
-  }, [currentPlayer, players, room, task, phase, broadcast, callLLM]);
+  }, [currentPlayer, players, room, phase, broadcast, callLLM]);
 
   const processSingleRef = useRef(null);
   useEffect(() => {
     processSingleRef.current = processSinglePrompt;
   }, [processSinglePrompt]);
 
-  // Host: Process all prompts (called when timer expires)
+  // Host: Process all prompts
   const processPrompts = useCallback(async () => {
     if (!currentPlayer?.isHost) return;
 
@@ -283,15 +316,18 @@ export default function App() {
     const prompts = roundDataRef.current.prompts;
     const playerPrompts = players.filter(p => prompts[p.id]).map(p => ({ playerId: p.id, playerName: p.name, prompt: prompts[p.id] }));
 
+    let done = 0;
     for (const { playerId, playerName, prompt: pp } of playerPrompts) {
       await processSinglePrompt(playerId, playerName, pp);
+      done++;
+      setProcessingProgress(Math.round((done / playerPrompts.length) * 100));
     }
 
     if (playerPrompts.length > 0) {
       broadcast({ type: 'round:results-ready' });
       setPhase(PHASES.RESULTS);
     }
-  }, [currentPlayer, players, room, task, broadcast, callLLM, processSinglePrompt]);
+  }, [currentPlayer, players, room, broadcast, callLLM, processSinglePrompt]);
 
   useEffect(() => {
     processPromptsRef.current = processPrompts;
@@ -304,7 +340,6 @@ export default function App() {
     const trimmed = prompt.trim();
     broadcast({ type: 'prompt:submit', playerId: currentPlayer.id, prompt: trimmed });
 
-    // Host: store own prompt and send to LLM immediately
     if (currentPlayer?.isHost) {
       roundDataRef.current.prompts[currentPlayer.id] = trimmed;
       if (processSingleRef.current) {
@@ -339,7 +374,12 @@ export default function App() {
     if (tie) {
       const tiedSubmissions = Object.values(roundDataRef.current.results).filter(r => tie.includes(r.playerId));
       try {
-          const modelResponse = await callLLM(room.hostEndpoint, room.hostModel, 'You are a judge. Be decisive.', generateTiebreakerPrompt(task, tiedSubmissions), room.hostApiKey, room.hostEnableThinking);
+        const modelResponse = await callLLM(
+          room.hostEndpoint, room.hostModel,
+          'You are a judge. Be decisive.',
+          generateTiebreakerPrompt({ description: challenge }, tiedSubmissions),
+          room.hostApiKey, room.hostEnableThinking
+        );
         const tieWinner = parseTiebreakerResponse(modelResponse, tie);
         roundScores[tieWinner]++;
       } catch (err) {
@@ -366,19 +406,11 @@ export default function App() {
       applyMessageRef.current(endMsg);
       broadcast(endMsg);
     } else {
-      const nextTask = roundDataRef.current.gameTasks[round];
       roundDataRef.current.prompts = {};
       roundDataRef.current.results = {};
       roundDataRef.current.votes = [];
       roundDataRef.current.processed = new Set();
-      const nextMsg = { type: 'round:next', round: round + 1, task: nextTask };
-      applyMessageRef.current(nextMsg);
-      broadcast(nextMsg);
-      setTimeout(() => {
-        const promptingMsg = { type: 'round:prompting' };
-        applyMessageRef.current(promptingMsg);
-        broadcast(promptingMsg);
-      }, 3500);
+      generateAndBroadcastChallenge(round + 1);
     }
   };
   
@@ -402,10 +434,12 @@ export default function App() {
       {screen === 'join' && <JoinScreen roomCode={roomCode} setRoomCode={setRoomCode} playerName={playerName} setPlayerName={setPlayerName} onJoin={handleJoinRoom} onBack={() => setScreen('home')} />}
       {screen === 'game' && room && (
         <GameScreen
-          room={room} players={players} currentPlayer={currentPlayer} phase={phase} task={task}
+          room={room} players={players} currentPlayer={currentPlayer} phase={phase}
+          mode={mode} challenge={challenge} seedWords={seedWords}
           prompt={prompt} setPrompt={setPrompt} timeLeft={timeLeft} results={results} votes={votes}
           scores={scores} leaderboard={leaderboard} round={round} totalRounds={totalRounds}
           processingProgress={processingProgress} showTask={showTask} promptSubmitted={promptSubmitted}
+          generatingChallenge={generatingChallenge}
           isHost={isHost} onStartGame={handleStartGame} onSubmitPrompt={handleSubmitPrompt}
           onCastVote={handleCastVote} onStartVoting={handleStartVoting} onCalculateScores={handleCalculateScores}
           onNextRound={handleNextRound} onLeave={handleLeave}
@@ -420,7 +454,7 @@ function HomeScreen({ onCreate, onJoin }) {
     <div className="flex flex-col items-center justify-center min-h-screen px-4">
       <div className="text-center animate-fade-in">
         <h1 className="text-6xl md:text-8xl font-bold bg-gradient-to-r from-purple-400 via-pink-400 to-red-400 bg-clip-text text-transparent mb-4">Prompt Battle</h1>
-        <p className="text-xl text-slate-300 mb-12 max-w-md mx-auto">A party game where your prompt is your weapon. Same model, same task — best prompt wins.</p>
+        <p className="text-xl text-slate-300 mb-12 max-w-md mx-auto">A party game where your prompt is your weapon. Same model, same challenge — best prompt wins.</p>
         <div className="flex flex-col sm:flex-row gap-4 justify-center">
           <button onClick={onCreate} className="px-8 py-4 bg-gradient-to-r from-purple-600 to-pink-600 rounded-xl text-xl font-semibold hover:from-purple-500 hover:to-pink-500 transition-all transform hover:scale-105 shadow-lg shadow-purple-500/25">Create Game</button>
           <button onClick={onJoin} className="px-8 py-4 bg-slate-800 border-2 border-slate-600 rounded-xl text-xl font-semibold hover:border-purple-500 hover:text-purple-400 transition-all">Join Game</button>
@@ -464,6 +498,14 @@ function CreateScreen({ endpoint, setEndpoint, apiKey, setApiKey, modelName, set
             <button onClick={onCreate} disabled={!verified} className="flex-1 px-4 py-3 bg-gradient-to-r from-purple-600 to-pink-600 rounded-lg font-semibold disabled:opacity-50 disabled:cursor-not-allowed hover:from-purple-500 hover:to-pink-500 transition-all">Create</button>
           </div>
         </div>
+        <div className="mt-8 bg-slate-800/50 rounded-xl p-4">
+          <p className="text-sm font-semibold text-slate-300 mb-2">Game Format (3 rounds):</p>
+          <div className="space-y-1 text-xs text-slate-400">
+            <p>Round 1: <span className="text-purple-300">🎨 SVG Art</span> — Animal-themed illustrations</p>
+            <p>Round 2: <span className="text-purple-300">✍️ Silly Poetry</span> — Poems for a type of person</p>
+            <p>Round 3: <span className="text-purple-300">🌐 Web App</span> — Tiny interactive apps</p>
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -493,7 +535,7 @@ function JoinScreen({ roomCode, setRoomCode, playerName, setPlayerName, onJoin, 
   );
 }
 
-function GameScreen({ room, players, currentPlayer, phase, task, prompt, setPrompt, timeLeft, results, votes, scores, leaderboard, round, totalRounds, processingProgress, showTask, promptSubmitted, isHost, onStartGame, onSubmitPrompt, onCastVote, onStartVoting, onCalculateScores, onNextRound, onLeave }) {
+function GameScreen({ room, players, currentPlayer, phase, mode, challenge, seedWords, prompt, setPrompt, timeLeft, results, votes, scores, leaderboard, round, totalRounds, processingProgress, showTask, promptSubmitted, generatingChallenge, isHost, onStartGame, onSubmitPrompt, onCastVote, onStartVoting, onCalculateScores, onNextRound, onLeave }) {
   return (
     <div className="min-h-screen px-4 py-6">
       <div className="max-w-4xl mx-auto flex items-center justify-between mb-6">
@@ -505,8 +547,8 @@ function GameScreen({ room, players, currentPlayer, phase, task, prompt, setProm
       </div>
       <div className="max-w-4xl mx-auto">
         {phase === PHASES.LOBBY && <LobbyPhase players={players} currentPlayer={currentPlayer} isHost={isHost} onStartGame={onStartGame} roomCode={room.code} />}
-        {phase === PHASES.TASK && showTask && task && <TaskDisplay task={task} round={round} totalRounds={totalRounds} />}
-        {phase === PHASES.PROMPTING && <PromptingPhase task={task} prompt={prompt} setPrompt={setPrompt} timeLeft={timeLeft} onSubmit={onSubmitPrompt} promptSubmitted={promptSubmitted} />}
+        {phase === PHASES.TASK && showTask && mode && <TaskDisplay mode={mode} challenge={challenge} seedWords={seedWords} round={round} totalRounds={totalRounds} />}
+        {phase === PHASES.PROMPTING && <PromptingPhase mode={mode} challenge={challenge} prompt={prompt} setPrompt={setPrompt} timeLeft={timeLeft} onSubmit={onSubmitPrompt} promptSubmitted={promptSubmitted} />}
         {phase === PHASES.PROCESSING && <ProcessingPhase progress={processingProgress} isHost={isHost} />}
         {phase === PHASES.RESULTS && <ResultsPhase results={results} isHost={isHost} onStartVoting={onStartVoting} />}
         {phase === PHASES.VOTING && <VotingPhase results={results} currentPlayer={currentPlayer} votes={votes} onCastVote={onCastVote} onCalculateScores={onCalculateScores} isHost={isHost} players={players} />}
@@ -554,18 +596,30 @@ function LobbyPhase({ players, currentPlayer, isHost, onStartGame, roomCode }) {
   );
 }
 
-function TaskDisplay({ task, round, totalRounds }) {
+function TaskDisplay({ mode, challenge, seedWords, round, totalRounds }) {
   return (
     <div className="animate-fade-in text-center py-16">
       <div className="text-sm text-slate-400 mb-4">Round {round} of {totalRounds}</div>
-      <div className="inline-block px-4 py-2 bg-purple-900/50 border border-purple-500/30 rounded-full text-purple-300 text-sm mb-6">{task.category}</div>
-      <h2 className="text-3xl md:text-4xl font-bold mb-4">{task.description}</h2>
+      <div className="inline-block px-4 py-2 bg-purple-900/50 border border-purple-500/30 rounded-full text-purple-300 text-sm mb-6">
+        {mode.icon} {mode.name}
+      </div>
+      {seedWords && seedWords.length > 0 && (
+        <div className="mb-4">
+          <span className="text-xs text-slate-500 uppercase tracking-wider">Inspired by</span>
+          <div className="flex items-center justify-center gap-2 mt-1">
+            {seedWords.map((w, i) => (
+              <span key={i} className="px-3 py-1 bg-slate-800 border border-slate-600 rounded-full text-sm text-slate-300 italic">{w}</span>
+            ))}
+          </div>
+        </div>
+      )}
+      <h2 className="text-3xl md:text-4xl font-bold mb-4">{challenge}</h2>
       <p className="text-slate-400">Get ready to write your prompt...</p>
     </div>
   );
 }
 
-function PromptingPhase({ task, prompt, setPrompt, timeLeft, onSubmit, promptSubmitted }) {
+function PromptingPhase({ mode, challenge, prompt, setPrompt, timeLeft, onSubmit, promptSubmitted }) {
   const handleSubmit = (e) => { e.preventDefault(); onSubmit(); };
   return (
     <div className="animate-fade-in">
@@ -574,8 +628,8 @@ function PromptingPhase({ task, prompt, setPrompt, timeLeft, onSubmit, promptSub
         <p className="text-slate-400">seconds remaining</p>
       </div>
       <div className="bg-slate-800/50 rounded-xl p-4 mb-6 text-center">
-        <div className="text-xs text-purple-400 mb-1">{task?.category}</div>
-        <p className="text-lg font-semibold">{task?.description}</p>
+        <div className="text-xs text-purple-400 mb-1">{mode?.icon} {mode?.name}</div>
+        <p className="text-lg font-semibold">{challenge}</p>
       </div>
       <form onSubmit={handleSubmit}>
         <textarea value={prompt} onChange={e => setPrompt(e.target.value)} placeholder="Write your prompt here..." rows={4} className="w-full px-4 py-3 bg-slate-800 border border-slate-600 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-purple-500 resize-none mb-4" disabled={timeLeft <= 0 || promptSubmitted} />
@@ -744,7 +798,6 @@ function sanitizeSvg(html) {
 }
 
 function HtmlIframeRender({ html }) {
-  const srcDoc = encodeURIComponent(html);
   return (
     <iframe
       className="html-result"
@@ -752,6 +805,7 @@ function HtmlIframeRender({ html }) {
       srcDoc={html}
       sandbox="allow-scripts"
       frameBorder="0"
+      style={{ width: 400, height: 600, borderRadius: '0.5rem' }}
     />
   );
 }
@@ -761,14 +815,12 @@ function renderResult(result) {
   const response = result.response || '';
 
   if (mode === 'html') {
-    // Strip markdown fences if present
     const cleaned = response.startsWith('```')
-      ? response.replace(/^```\\w*\\s*/i, '').replace(/\\s*```$/i, '').trim()
+      ? response.replace(/^```(\w*)\s*/i, '').replace(/\s*```$/i, '').trim()
       : response.trim();
     if (cleaned.startsWith('<!DOCTYPE') || cleaned.startsWith('<html') || cleaned.startsWith('<div')) {
       return <HtmlIframeRender html={cleaned} />;
     }
-    // Fallback to text
     return <div className="bg-white text-slate-900 rounded-lg p-4 whitespace-pre-wrap">{response}</div>;
   }
 
@@ -783,5 +835,6 @@ function renderResult(result) {
 
 function getResultLabel(response) {
   if (isSvgResult(response)) return '🎨 SVG Art';
+  if (response.startsWith('<!DOCTYPE') || response.startsWith('<html')) return '🌐 Web App';
   return response.substring(0, 100) + '...';
 }
