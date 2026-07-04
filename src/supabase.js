@@ -39,10 +39,11 @@ export function joinRoomChannel(roomCode, onMessage) {
   });
 
   return {
-    subscribe: (player) => {
+    subscribe: (player, onSubscribed) => {
       return channel.subscribe((status) => {
         if (status === 'SUBSCRIBED') {
           channel.track(player);
+          if (onSubscribed) onSubscribed();
         }
       });
     },

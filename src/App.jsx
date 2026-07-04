@@ -297,10 +297,11 @@ export default function App() {
     setPhase(PHASES.LOBBY);
 
     const channel = joinRoomChannel(code, handleMessage);
-    channel.subscribe(player);
+    channel.subscribe(player, () => {
+      channel.broadcast({ type: 'host:announce', roomCode: code, endpoint, modelName, player, senderId: player.id });
+    });
     channelRef.current = channel;
 
-    broadcast({ type: 'host:announce', roomCode: code, endpoint, modelName, player });
     setScreen('game');
   };
   
@@ -322,10 +323,11 @@ export default function App() {
     setPhase(PHASES.LOBBY);
 
     const channel = joinRoomChannel(code, handleMessage);
-    channel.subscribe(player);
+    channel.subscribe(player, () => {
+      channel.broadcast({ type: 'player:join', player, senderId: player.id });
+    });
     channelRef.current = channel;
 
-    broadcast({ type: 'player:join', player });
     setScreen('game');
   };
   
