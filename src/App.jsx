@@ -80,10 +80,6 @@ export default function App() {
   }, [mode]);
 
   useEffect(() => {
-    broadcastRef.current = broadcast;
-  }, [broadcast]);
-
-  useEffect(() => {
     roomRef.current = room;
   }, [room]);
 
@@ -115,16 +111,20 @@ export default function App() {
         break;
       case 'player:join':
         setPlayers(prev => prev.find(p => p.id === message.player.id) ? prev : [...prev, message.player]);
-        // Host: send room info back to the joining player
+        // Host: send room info and player list back to the joining player
         if (cur?.isHost && message.senderId !== cur.id) {
           const r = roomRef.current;
           if (r && broadcastRef.current) {
+            const currentPlayers = playersRef.current;
+            const updatedPlayers = currentPlayers.find(p => p.id === message.player.id)
+              ? currentPlayers
+              : [...currentPlayers, message.player];
             broadcastRef.current({
               type: 'player:welcome',
               roomCode: r.code,
               endpoint: r.hostEndpoint,
               modelName: r.hostModel,
-              player: message.player,
+              players: updatedPlayers,
             });
           }
         }
@@ -132,7 +132,7 @@ export default function App() {
       case 'player:welcome':
         setRoom({ code: message.roomCode, hostEndpoint: message.endpoint, hostModel: message.modelName, status: 'lobby' });
         if (!cur?.isHost) {
-          setPlayers(prev => prev.find(p => p.id === message.player.id) ? prev : [...prev, message.player]);
+          setPlayers(message.players);
         }
         break;
       case 'player:leave':
@@ -239,6 +239,10 @@ export default function App() {
   const broadcast = useCallback((message) => {
     if (channelRef.current) channelRef.current.broadcast({ ...message, senderId: currentPlayer?.id });
   }, [currentPlayer]);
+
+  useEffect(() => {
+    broadcastRef.current = broadcast;
+  }, [broadcast]);
 
   // Generate challenge for a round and broadcast it
   const generateAndBroadcastChallenge = async (roundNum) => {
