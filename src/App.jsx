@@ -7,9 +7,18 @@ import { tallyVotes, findTie, generateTiebreakerPrompt, parseTiebreakerResponse 
 
 const PHASES = { LOBBY: 'lobby', TASK: 'task', PROMPTING: 'prompting', PROCESSING: 'processing', RESULTS: 'results', VOTING: 'voting', SCORES: 'scores', FINISHED: 'finished' };
 
+// Extract room code from URL path (e.g., /ABC123 or /join/ABC123)
+function roomCodeFromUrl() {
+  const segments = window.location.pathname.split('/').filter(Boolean);
+  for (const seg of segments) {
+    if (/^[A-Z0-9]{6}$/i.test(seg)) return seg.toUpperCase();
+  }
+  return null;
+}
+
 export default function App() {
   const [screen, setScreen] = useState('home');
-  const [roomCode, setRoomCode] = useState('');
+  const [roomCode, setRoomCode] = useState(() => roomCodeFromUrl() || '');
   const [endpoint, setEndpoint] = useState(() => localStorage.getItem('pb_endpoint') || 'http://localhost:1234/v1');
   const [apiKey, setApiKey] = useState(() => localStorage.getItem('pb_apikey') || '');
   const [modelName, setModelName] = useState(() => localStorage.getItem('pb_model') || '');
@@ -23,6 +32,13 @@ export default function App() {
   useEffect(() => { localStorage.setItem('pb_apikey', apiKey); }, [apiKey]);
   useEffect(() => { localStorage.setItem('pb_model', modelName); }, [modelName]);
   useEffect(() => { localStorage.setItem('pb_thinking', enableThinking); }, [enableThinking]);
+
+  // Auto-navigate to join screen if URL contains room code
+  useEffect(() => {
+    if (roomCodeFromUrl()) {
+      setScreen('join');
+    }
+  }, []);
   
   const [room, setRoom] = useState(null);
   const [players, setPlayers] = useState([]);
@@ -50,6 +66,9 @@ export default function App() {
   const applyMessageRef = useRef(null);
   const modeRef = useRef(mode);
   const processingRef = useRef(false);
+  const broadcastRef = useRef(null);
+  const roomRef = useRef(room);
+  const playersRef = useRef(players);
   const { callLLM } = useLLM();
 
   useEffect(() => {
@@ -59,6 +78,18 @@ export default function App() {
   useEffect(() => {
     modeRef.current = mode;
   }, [mode]);
+
+  useEffect(() => {
+    broadcastRef.current = broadcast;
+  }, [broadcast]);
+
+  useEffect(() => {
+    roomRef.current = room;
+  }, [room]);
+
+  useEffect(() => {
+    playersRef.current = players;
+  }, [players]);
   
   // Store for round data
   const roundDataRef = useRef({ prompts: {}, results: {}, votes: [], gameScores: {}, processed: new Set() });
@@ -84,6 +115,25 @@ export default function App() {
         break;
       case 'player:join':
         setPlayers(prev => prev.find(p => p.id === message.player.id) ? prev : [...prev, message.player]);
+        // Host: send room info back to the joining player
+        if (cur?.isHost && message.senderId !== cur.id) {
+          const r = roomRef.current;
+          if (r && broadcastRef.current) {
+            broadcastRef.current({
+              type: 'player:welcome',
+              roomCode: r.code,
+              endpoint: r.hostEndpoint,
+              modelName: r.hostModel,
+              player: message.player,
+            });
+          }
+        }
+        break;
+      case 'player:welcome':
+        setRoom({ code: message.roomCode, hostEndpoint: message.endpoint, hostModel: message.modelName, status: 'lobby' });
+        if (!cur?.isHost) {
+          setPlayers(prev => prev.find(p => p.id === message.player.id) ? prev : [...prev, message.player]);
+        }
         break;
       case 'player:leave':
         setPlayers(prev => prev.filter(p => p.id !== message.playerId));
@@ -111,7 +161,7 @@ export default function App() {
         if (cur?.isHost) {
           roundDataRef.current.prompts[message.playerId] = message.prompt;
           const submittedCount = Object.keys(roundDataRef.current.prompts).length;
-          if (submittedCount >= players.length) {
+          if (submittedCount >= playersRef.current.length) {
             if (processPromptsRef.current) processPromptsRef.current();
           }
         }
@@ -181,6 +231,7 @@ export default function App() {
   const handleMessage = useCallback((message) => {
     if (!message) return;
     if (message.type === 'prompt:submit' && message.senderId === currentPlayer?.id) return;
+    if (message.type === 'player:join' && message.senderId === currentPlayer?.id) return;
     if (applyMessageRef.current) applyMessageRef.current(message, currentPlayer);
   }, [currentPlayer]);
   
@@ -252,15 +303,24 @@ export default function App() {
   // Join room as player
   const handleJoinRoom = () => {
     if (!roomCode || !playerName) return;
-    const player = { id: generatePlayerId(), name: playerName, isHost: false };
+    const code = roomCode.toUpperCase();
+
+    // Check for existing player session in this room
+    const storedKey = `pb_player_${code}`;
+    const stored = JSON.parse(localStorage.getItem(storedKey) || 'null');
+    const player = stored && stored.name === playerName
+      ? { id: stored.id, name: playerName, isHost: false }
+      : { id: generatePlayerId(), name: playerName, isHost: false };
+
+    localStorage.setItem(storedKey, JSON.stringify({ id: player.id, name: playerName }));
     setCurrentPlayer(player);
     setPlayers([player]);
     setPhase(PHASES.LOBBY);
-    
-    const channel = joinRoomChannel(roomCode.toUpperCase(), handleMessage);
+
+    const channel = joinRoomChannel(code, handleMessage);
     channel.subscribe(player);
     channelRef.current = channel;
-    
+
     broadcast({ type: 'player:join', player });
     setScreen('game');
   };
@@ -302,12 +362,12 @@ export default function App() {
     }
 
     // Check if all prompts are done
-    const submitted = players.filter(p => roundDataRef.current.prompts[p.id]);
+    const submitted = playersRef.current.filter(p => roundDataRef.current.prompts[p.id]);
     if (roundDataRef.current.processed.size >= submitted.length && submitted.length > 0) {
       broadcast({ type: 'round:results-ready' });
       setPhase(PHASES.RESULTS);
     }
-  }, [currentPlayer, players, room, phase, broadcast, callLLM]);
+  }, [currentPlayer, room, phase, broadcast, callLLM]);
 
   const processSingleRef = useRef(null);
   useEffect(() => {
@@ -324,7 +384,7 @@ export default function App() {
     broadcast({ type: 'round:processing' });
 
     const prompts = roundDataRef.current.prompts;
-    const playerPrompts = players.filter(p => prompts[p.id]).map(p => ({ playerId: p.id, playerName: p.name, prompt: prompts[p.id] }));
+    const playerPrompts = playersRef.current.filter(p => prompts[p.id]).map(p => ({ playerId: p.id, playerName: p.name, prompt: prompts[p.id] }));
 
     let done = 0;
     for (const { playerId, playerName, prompt: pp } of playerPrompts) {
@@ -337,7 +397,7 @@ export default function App() {
       broadcast({ type: 'round:results-ready' });
       setPhase(PHASES.RESULTS);
     }
-  }, [currentPlayer, players, room, broadcast, callLLM, processSinglePrompt]);
+  }, [currentPlayer, room, broadcast, callLLM, processSinglePrompt]);
 
   useEffect(() => {
     processPromptsRef.current = processPrompts;
@@ -431,6 +491,10 @@ export default function App() {
       broadcast({ type: 'player:leave', playerId: currentPlayer?.id });
       channelRef.current.unsubscribe();
       channelRef.current = null;
+    }
+    // Clear stored player session for this room
+    if (room?.code) {
+      localStorage.removeItem(`pb_player_${room.code}`);
     }
     setRoom(null); setPlayers([]); setCurrentPlayer(null); setPhase(PHASES.LOBBY);
     setScreen('home'); setPrompt(''); setResults([]); setVotes([]); setScores([]); setLeaderboard([]);
@@ -571,16 +635,26 @@ function GameScreen({ room, players, currentPlayer, phase, mode, challenge, seed
 }
 
 function LobbyPhase({ players, currentPlayer, isHost, onStartGame, roomCode }) {
+  const joinUrl = `${window.location.origin}/${roomCode}`;
+  const handleCopyLink = () => {
+    navigator.clipboard.writeText(joinUrl).then(() => alert('Link copied!')).catch(() => {});
+  };
+
   return (
     <div className="animate-fade-in">
       <div className="text-center mb-8">
         <h2 className="text-3xl font-bold mb-2">Lobby</h2>
-        <p className="text-slate-400">Share this code with players</p>
+        <p className="text-slate-400">Share this code or link with players</p>
       </div>
-      <div className="flex justify-center mb-8">
+      <div className="flex justify-center mb-4">
         <div className="bg-slate-800 border-2 border-purple-500 rounded-xl px-8 py-4 animate-pulse-glow">
           <span className="text-4xl font-mono font-bold tracking-widest bg-gradient-to-r from-purple-400 to-pink-400 bg-clip-text text-transparent">{roomCode}</span>
         </div>
+      </div>
+      <div className="flex justify-center mb-8">
+        <button onClick={handleCopyLink} className="text-sm text-purple-400 hover:text-purple-300 underline transition-colors">
+          📋 Copy join link: {joinUrl}
+        </button>
       </div>
       <div className="bg-slate-800/50 rounded-xl p-6 mb-6">
         <h3 className="text-lg font-semibold mb-4">Players ({players.length})</h3>

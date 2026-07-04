@@ -28,6 +28,8 @@
 
 ## 🚀 Post-MVP Features
 
+*   [x] **URL-Based Room Joining:** Support `/ABC123` URLs so host can share a single link. App reads URL path on load, pre-fills room code, and skips to name entry. Persist player ID in localStorage so re-joining after tab close reconnects as same player.
+*   [ ] **Host Custom Name:** Allow the host to enter their own name instead of getting a random one on the create game screen.
 *   [ ] **QR Code Integration:** Add a QR code on the lobby screen for quick joining on mobile.
 *   [ ] **Sound Effects:** Add audio cues for transitions (e.g., when the timer runs low, voting starts, or scores are shown).
 *   *   [ ] **Custom Tasks:** Allow the host to write custom tasks in the lobby.
