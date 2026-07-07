@@ -2,12 +2,10 @@
 
 ## 📋 High Priority / Next Steps
 
-*   [ ] **Refactor Topic/Task Selection:**
-    *   Change task selection logic to be purely random.
-    *   Implement "LLM Generation Ahead of Time" feature:
-        *   Create a script/tool for the host to generate a batch of task ideas (50+ prompts) using the configured LLM before starting.
-        *   Cache/store these generated tasks in local memory/state.
-        *   Select tasks dynamically on the fly during game rounds.
+*   [x] **Refactor Topic/Task Selection:**
+    *   Change task selection logic to be purely random and client-side.
+    *   Generate funny template-based prompts by combining lists of characters, scenarios, user groups, topics, adjectives, and concepts.
+    *   Involve no LLM execution for challenge generation, removing network latency and timeout risks.
 *   [ ] **LLM Response Streaming & Progress Feedback:**
     *   Enable `"stream": true` in LLM API calls.
     *   Use browser `ReadableStream` reader to capture chunks on the fly.
@@ -21,6 +19,21 @@
         *   `html` -> Download as `.html` file.
         *   `svg` -> Download as `.svg` file.
         *   `text` -> Download as `.txt` file.
+*   [ ] **Clear Prompt Input on New Round:**
+    *   Ensure the prompt input text box is completely cleared when entering a new prompting phase (currently carrying over the last entry).
+*   [ ] **Investigate and Fix Voting Logic:**
+    *   Debug the voting phase logic where players are unable to vote correctly or rounds behave as if there is a new player.
+*   [ ] **Multiplayer Processing Progress Visibility:**
+    *   Ensure all players see real-time progress indicators of which prompt is currently processing, not just the host or the first submitter.
+*   [ ] **Parallel Prompt Processing (Concurrently):**
+    *   Modify sequential host processing loop to dispatch LLM API requests concurrently (`Promise.all`), letting the backend/local server queue them naturally.
+*   [ ] **Automatic LLM Error Retry:**
+    *   If a prompt execution fails (due to timeout, API error, empty response, or malformed SVG/HTML syntax), automatically retry the request (up to 2 times) before showing an error result.
+*   [ ] **LLM Reasoning Hard Limits & Budgets:**
+    *   Implement a hard limit/budget on reasoning tokens (e.g. using `max_completion_tokens`).
+    *   Encode a re-send option that captures and passes back reasoning traces in subsequent prompts if needed.
+*   [ ] **Play Again / Replay Button:**
+    *   Add a button at the final leaderboard screen allowing the host to start a new game/round with the same room ID and the same group of players.
 *   [ ] **Real-world Deployment Preparation:**
     *   Create a new active Supabase project.
     *   Configure `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` env variables.
@@ -36,5 +49,4 @@
 *   [ ] **Persistent Leaderboards:** Track wins/losses across multiple matches.
 *   [ ] **Spectator Mode:** Allow additional players to join and vote without submitting prompts.
 *   [ ] **Freeform Lobby Chat:** Let players chat while waiting for the game to start.
-*   [ ] **Parallel Prompt Processing:** Process all player prompts concurrently to speed up round times (for fast endpoints).
 *   [ ] **Real-time Host Preview:** Let the host see drafts/prompts as players type them.
