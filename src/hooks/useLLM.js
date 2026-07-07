@@ -30,7 +30,7 @@ export function useLLM() {
         method: 'POST',
         headers,
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(120000),
+        signal: AbortSignal.timeout(300000),
       });
 
       if (!response.ok) throw new Error(`LLM error: ${response.status} ${response.statusText}`);
