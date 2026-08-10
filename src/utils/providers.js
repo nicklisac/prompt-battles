@@ -7,6 +7,7 @@ export const PROVIDERS = [
     defaultEndpoint: 'https://generativelanguage.googleapis.com/v1beta/openai',
     needsApiKey: true,
     apiFormat: 'openai',
+    apiKeyInQuery: true,
     popularModels: ['gemini-2.0-flash', 'gemini-2.0-flash-lite', 'gemini-1.5-pro', 'gemini-1.5-flash'],
   },
   {

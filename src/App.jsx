@@ -318,7 +318,7 @@ export default function App() {
         'Say "OK" in one word.',
         apiKey,
         enableThinking,
-        { maxCompletionTokens, reasoningEffort, apiFormat: selectedProvider?.apiFormat || 'openai' }
+        { maxCompletionTokens, reasoningEffort, apiFormat: selectedProvider?.apiFormat || 'openai', apiKeyInQuery: selectedProvider?.apiKeyInQuery }
       );
       setEndpointVerified(true);
       setTestError('');
@@ -342,6 +342,7 @@ export default function App() {
       hostModel: modelName,
       hostApiKey: apiKey,
       hostApiFormat: selectedProvider?.apiFormat || 'openai',
+      hostApiKeyInQuery: selectedProvider?.apiKeyInQuery || false,
       hostEnableThinking: enableThinking,
       hostMaxCompletionTokens: maxCompletionTokens,
       hostReasoningEffort: reasoningEffort,
@@ -433,6 +434,7 @@ export default function App() {
             maxCompletionTokens: room.hostMaxCompletionTokens,
             reasoningEffort: room.hostReasoningEffort,
             apiFormat: room.hostApiFormat || 'openai',
+            apiKeyInQuery: room.hostApiKeyInQuery || false,
           }
         );
 
@@ -630,7 +632,7 @@ export default function App() {
               'You are a judge. Be decisive.',
               generateTiebreakerPrompt({ description: challenge }, tiedSubmissions),
               room.hostApiKey, room.hostEnableThinking,
-              { maxCompletionTokens: room.hostMaxCompletionTokens, reasoningEffort: room.hostReasoningEffort, apiFormat: room.hostApiFormat || 'openai' }
+              { maxCompletionTokens: room.hostMaxCompletionTokens, reasoningEffort: room.hostReasoningEffort, apiFormat: room.hostApiFormat || 'openai', apiKeyInQuery: room.hostApiKeyInQuery || false }
             );
             if (raw && raw.trim()) {
               modelResponse = raw;
@@ -826,6 +828,7 @@ function CreateScreen({
         name: name.trim(),
         providerId: selectedProvider?.id || 'custom',
         apiFormat: selectedProvider?.apiFormat || 'openai',
+        apiKeyInQuery: selectedProvider?.apiKeyInQuery || false,
         endpoint,
         apiKey,
         modelName,

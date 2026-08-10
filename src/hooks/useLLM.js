@@ -11,6 +11,7 @@ export function useLLM() {
     const maxCompletionTokens = options?.maxCompletionTokens ?? options?.max_completion_tokens ?? 4000;
     const reasoningEffort = options?.reasoningEffort ?? options?.reasoning_effort;
     const apiFormat = options?.apiFormat ?? 'openai';
+    const apiKeyInQuery = options?.apiKeyInQuery ?? false;
 
     try {
       // Normalize endpoint: strip trailing slash to avoid double-slash URLs
@@ -31,13 +32,18 @@ export function useLLM() {
           system: systemPrompt,
           messages: [{ role: 'user', content: userPrompt }],
           max_tokens: maxCompletionTokens,
-          temperature: 1,
         };
       } else {
         // OpenAI-compatible format (default)
         url = `${normalizedEndpoint}/chat/completions`;
+
+        // Some providers (Google) need API key as query param
+        if (apiKeyInQuery && apiKey) {
+          url += `?key=${encodeURIComponent(apiKey)}`;
+        }
+
         headers = { 'Content-Type': 'application/json' };
-        if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
+        if (apiKey && !apiKeyInQuery) headers['Authorization'] = `Bearer ${apiKey}`;
 
         // Build messages array
         const messages = [];
