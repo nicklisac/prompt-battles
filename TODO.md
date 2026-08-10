@@ -38,7 +38,6 @@
     *   Create a new active Supabase project.
     *   Configure `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` env variables.
     *   Deploy to Vercel (verify localhost exemption from Mixed Content blocking works for local model inference).
-
 ## 🚀 Post-MVP Features
 
 *   [x] **URL-Based Room Joining:** Support `/ABC123` URLs so host can share a single link. App reads URL path on load, pre-fills room code, and skips to name entry. Persist player ID in localStorage so re-joining after tab close reconnects as same player.

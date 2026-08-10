@@ -4,9 +4,12 @@ export function useLLM() {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState(null);
 
-  const callLLM = useCallback(async (endpoint, modelName, systemPrompt, userPrompt, apiKey, enableThinking) => {
+  const callLLM = useCallback(async (endpoint, modelName, systemPrompt, userPrompt, apiKey, enableThinking, options = {}) => {
     setIsLoading(true);
     setError(null);
+
+    const maxCompletionTokens = options?.maxCompletionTokens ?? options?.max_completion_tokens ?? 4000;
+    const reasoningEffort = options?.reasoningEffort ?? options?.reasoning_effort ?? 'low';
 
     try {
       const headers = { 'Content-Type': 'application/json' };
@@ -16,14 +19,12 @@ export function useLLM() {
         messages: [
           { role: 'system', content: systemPrompt },
           { role: 'user', content: userPrompt },
-        ]
+        ],
+        max_completion_tokens: maxCompletionTokens,
       };
 
       if (enableThinking) {
-        body.max_tokens = 32000;
-        body.reasoning_effort = 'low';
-      } else {
-        body.reasoning_effort = 'none';
+        body.reasoning_effort = reasoningEffort;
       }
 
       const response = await fetch(`${endpoint}/chat/completions`, {

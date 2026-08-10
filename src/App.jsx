@@ -23,6 +23,8 @@ export default function App() {
   const [apiKey, setApiKey] = useState(() => localStorage.getItem('pb_apikey') || '');
   const [modelName, setModelName] = useState(() => localStorage.getItem('pb_model') || '');
   const [enableThinking, setEnableThinking] = useState(() => localStorage.getItem('pb_thinking') !== 'false');
+  const [maxCompletionTokens, setMaxCompletionTokens] = useState(() => Number(localStorage.getItem('pb_max_tokens')) || 4000);
+  const [reasoningEffort, setReasoningEffort] = useState(() => localStorage.getItem('pb_reasoning_effort') || 'low');
   const [playerName, setPlayerName] = useState('');
   const [endpointVerified, setEndpointVerified] = useState(false);
   const [testingEndpoint, setTestingEndpoint] = useState(false);
@@ -32,6 +34,8 @@ export default function App() {
   useEffect(() => { localStorage.setItem('pb_apikey', apiKey); }, [apiKey]);
   useEffect(() => { localStorage.setItem('pb_model', modelName); }, [modelName]);
   useEffect(() => { localStorage.setItem('pb_thinking', enableThinking); }, [enableThinking]);
+  useEffect(() => { localStorage.setItem('pb_max_tokens', maxCompletionTokens); }, [maxCompletionTokens]);
+  useEffect(() => { localStorage.setItem('pb_reasoning_effort', reasoningEffort); }, [reasoningEffort]);
 
   // Auto-navigate to join screen if URL contains room code
   useEffect(() => {
@@ -56,6 +60,7 @@ export default function App() {
   const [round, setRound] = useState(0);
   const [totalRounds] = useState(3);
   const [processingProgress, setProcessingProgress] = useState(0);
+  const [processingStatus, setProcessingStatus] = useState('');
   const [showTask, setShowTask] = useState(false);
   const [promptSubmitted, setPromptSubmitted] = useState(false);
   const [generatingChallenge, setGeneratingChallenge] = useState(false);
@@ -177,6 +182,13 @@ export default function App() {
       case 'round:processing':
         setPhase(PHASES.PROCESSING);
         setProcessingProgress(0);
+        setProcessingStatus('');
+        break;
+      case 'processing:progress':
+        setProcessingProgress(message.progress || 0);
+        if (message.status || message.message) {
+          setProcessingStatus(message.status || message.message);
+        }
         break;
       case 'round:result':
         roundDataRef.current.results[message.playerId] = message;
@@ -185,7 +197,9 @@ export default function App() {
           if (existing >= 0) { const u = [...prev]; u[existing] = message; return u; }
           return [...prev, message];
         });
-        setProcessingProgress(message.progress || 0);
+        if (message.progress) {
+          setProcessingProgress(message.progress);
+        }
         break;
       case 'round:results-ready':
         setPhase(PHASES.RESULTS);
@@ -289,7 +303,15 @@ export default function App() {
     setTestingEndpoint(true);
     setTestError('');
     try {
-      await callLLM(endpoint, modelName, 'You are a helpful assistant.', 'Say "OK" in one word.', apiKey, enableThinking);
+      await callLLM(
+        endpoint,
+        modelName,
+        'You are a helpful assistant.',
+        'Say "OK" in one word.',
+        apiKey,
+        enableThinking,
+        { maxCompletionTokens, reasoningEffort }
+      );
       setEndpointVerified(true);
       setTestError('');
     } catch (err) {
@@ -306,7 +328,16 @@ export default function App() {
     const code = generateRoomCode();
     const player = { id: generatePlayerId(), name: generatePlayerName(), isHost: true };
     setCurrentPlayer(player);
-    setRoom({ code, hostEndpoint: endpoint, hostModel: modelName, hostApiKey: apiKey, hostEnableThinking: enableThinking, status: 'lobby' });
+    setRoom({
+      code,
+      hostEndpoint: endpoint,
+      hostModel: modelName,
+      hostApiKey: apiKey,
+      hostEnableThinking: enableThinking,
+      hostMaxCompletionTokens: maxCompletionTokens,
+      hostReasoningEffort: reasoningEffort,
+      status: 'lobby'
+    });
     setPlayers([player]);
     setPhase(PHASES.LOBBY);
 
@@ -377,18 +408,53 @@ export default function App() {
       broadcast({ type: 'round:processing' });
     }
 
-    let result;
-    try {
-      const response = await callLLM(
-        room.hostEndpoint, room.hostModel,
-        currentMode.systemPrompt, playerPrompt,
-        room.hostApiKey, room.hostEnableThinking
-      );
-      result = { playerId, playerName, prompt: playerPrompt, response, renderMode: currentMode.renderMode };
-    } catch (err) {
-      console.error(`Failed for ${playerName}:`, err);
-      result = { playerId, playerName, prompt: playerPrompt, response: '[Error: Model failed to respond]', renderMode: currentMode.renderMode };
+    const maxAttempts = 3;
+    let finalResponse = null;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const rawResponse = await callLLM(
+          room.hostEndpoint,
+          room.hostModel,
+          currentMode.systemPrompt,
+          playerPrompt,
+          room.hostApiKey,
+          room.hostEnableThinking,
+          {
+            maxCompletionTokens: room.hostMaxCompletionTokens,
+            reasoningEffort: room.hostReasoningEffort,
+          }
+        );
+
+        if (!rawResponse || typeof rawResponse !== 'string' || !rawResponse.trim()) {
+          throw new Error('Empty response received from model');
+        }
+
+        const trimmed = rawResponse.trim();
+        if (currentMode?.renderMode === 'svg' && !trimmed.includes('<svg')) {
+          throw new Error('Malformed SVG output (missing <svg tag)');
+        }
+        if (currentMode?.renderMode === 'html' && !trimmed.includes('<')) {
+          throw new Error('Malformed HTML output (missing HTML tags)');
+        }
+
+        finalResponse = trimmed;
+        break;
+      } catch (err) {
+        console.warn(`[Retry Debug] Prompt attempt ${attempt}/${maxAttempts} failed for ${playerName}: ${err.message}`);
+        if (attempt < maxAttempts) {
+          console.log(`[Retry Debug] Retrying in 1 second for ${playerName}...`);
+          await new Promise(resolve => setTimeout(resolve, 1000));
+        }
+      }
     }
+
+    if (!finalResponse) {
+      console.error(`[Retry Debug] All ${maxAttempts} attempts failed for ${playerName}`);
+      finalResponse = '[Error: Model failed to respond after 3 attempts]';
+    }
+
+    const result = { playerId, playerName, prompt: playerPrompt, response: finalResponse, renderMode: currentMode.renderMode };
 
     const progress = getProgress ? getProgress() : 0;
     if (progress > 0) {
@@ -463,14 +529,28 @@ export default function App() {
     let completedCount = 0;
     const totalPrompts = playerPrompts.length;
     setProcessingProgress(0);
+    setProcessingStatus('');
 
     await Promise.all(
-      playerPrompts.map(({ playerId, playerName, prompt: pp }) =>
-        processSinglePrompt(playerId, playerName, pp, () => {
+      playerPrompts.map(({ playerId, playerName, prompt: pp }, index) => {
+        const playerLabel = String.fromCharCode(65 + index);
+        return processSinglePrompt(playerId, playerName, pp, () => {
           completedCount++;
-          return Math.round((completedCount / totalPrompts) * 100);
-        })
-      )
+          const percentage = Math.round((completedCount / totalPrompts) * 100);
+          const statusText = `Processing Player ${playerLabel}'s prompt...`;
+          setProcessingStatus(statusText);
+          broadcast({
+            type: 'processing:progress',
+            current: completedCount,
+            total: totalPrompts,
+            progress: percentage,
+            status: statusText,
+            message: statusText,
+            player: `Player ${playerLabel}`
+          });
+          return percentage;
+        });
+      })
     );
 
     if (playerPrompts.length > 0) {
@@ -531,12 +611,30 @@ export default function App() {
     if (tie) {
       const tiedSubmissions = Object.values(roundDataRef.current.results).filter(r => tie.includes(r.playerId));
       try {
-        const modelResponse = await callLLM(
-          room.hostEndpoint, room.hostModel,
-          'You are a judge. Be decisive.',
-          generateTiebreakerPrompt({ description: challenge }, tiedSubmissions),
-          room.hostApiKey, room.hostEnableThinking
-        );
+        const maxAttempts = 3;
+        let modelResponse = null;
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+          try {
+            const raw = await callLLM(
+              room.hostEndpoint, room.hostModel,
+              'You are a judge. Be decisive.',
+              generateTiebreakerPrompt({ description: challenge }, tiedSubmissions),
+              room.hostApiKey, room.hostEnableThinking,
+              { maxCompletionTokens: room.hostMaxCompletionTokens, reasoningEffort: room.hostReasoningEffort }
+            );
+            if (raw && raw.trim()) {
+              modelResponse = raw;
+              break;
+            }
+            throw new Error('Empty tiebreaker response');
+          } catch (err) {
+            console.warn(`[Tiebreaker Retry] Attempt ${attempt}/${maxAttempts} failed: ${err.message}`);
+            if (attempt < maxAttempts) {
+              await new Promise(resolve => setTimeout(resolve, 1000));
+            }
+          }
+        }
+        if (!modelResponse) throw new Error('Model failed tiebreaker after 3 attempts');
         const tieWinner = parseTiebreakerResponse(modelResponse, tie);
         roundScores[tieWinner]++;
       } catch (err) {
@@ -591,7 +689,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-purple-900 to-slate-900">
       {screen === 'home' && <HomeScreen onCreate={() => setScreen('create')} onJoin={() => setScreen('join')} />}
-      {screen === 'create' && <CreateScreen endpoint={endpoint} setEndpoint={setEndpoint} apiKey={apiKey} setApiKey={setApiKey} modelName={modelName} setModelName={setModelName} enableThinking={enableThinking} setEnableThinking={setEnableThinking} onCreate={handleCreateRoom} onBack={() => setScreen('home')} onTest={handleTestEndpoint} testing={testingEndpoint} verified={endpointVerified} testError={testError} />}
+      {screen === 'create' && <CreateScreen endpoint={endpoint} setEndpoint={setEndpoint} apiKey={apiKey} setApiKey={setApiKey} modelName={modelName} setModelName={setModelName} enableThinking={enableThinking} setEnableThinking={setEnableThinking} maxCompletionTokens={maxCompletionTokens} setMaxCompletionTokens={setMaxCompletionTokens} reasoningEffort={reasoningEffort} setReasoningEffort={setReasoningEffort} onCreate={handleCreateRoom} onBack={() => setScreen('home')} onTest={handleTestEndpoint} testing={testingEndpoint} verified={endpointVerified} testError={testError} />}
       {screen === 'join' && <JoinScreen roomCode={roomCode} setRoomCode={setRoomCode} playerName={playerName} setPlayerName={setPlayerName} onJoin={handleJoinRoom} onBack={() => setScreen('home')} />}
       {screen === 'game' && room && (
         <GameScreen
@@ -599,7 +697,7 @@ export default function App() {
           mode={mode} challenge={challenge} seedWords={seedWords}
           prompt={prompt} setPrompt={setPrompt} timeLeft={timeLeft} results={results} votes={votes}
           scores={scores} leaderboard={leaderboard} round={round} totalRounds={totalRounds}
-          processingProgress={processingProgress} showTask={showTask} promptSubmitted={promptSubmitted}
+          processingProgress={processingProgress} processingStatus={processingStatus} showTask={showTask} promptSubmitted={promptSubmitted}
           generatingChallenge={generatingChallenge}
           isHost={isHost} onStartGame={handleStartGame} onPlayAgain={handlePlayAgain} onSubmitPrompt={handleSubmitPrompt}
           onCastVote={handleCastVote} onStartVoting={handleStartVoting} onCalculateScores={handleCalculateScores}
@@ -625,7 +723,7 @@ function HomeScreen({ onCreate, onJoin }) {
   );
 }
 
-function CreateScreen({ endpoint, setEndpoint, apiKey, setApiKey, modelName, setModelName, enableThinking, setEnableThinking, onCreate, onBack, onTest, testing, verified, testError }) {
+function CreateScreen({ endpoint, setEndpoint, apiKey, setApiKey, modelName, setModelName, enableThinking, setEnableThinking, maxCompletionTokens, setMaxCompletionTokens, reasoningEffort, setReasoningEffort, onCreate, onBack, onTest, testing, verified, testError }) {
   return (
     <div className="flex flex-col items-center justify-center min-h-screen px-4">
       <div className="w-full max-w-md animate-fade-in">
@@ -644,6 +742,20 @@ function CreateScreen({ endpoint, setEndpoint, apiKey, setApiKey, modelName, set
             <label className="block text-sm font-medium text-slate-300 mb-2">API Key (optional)</label>
             <input type="password" value={apiKey} onChange={e => setApiKey(e.target.value)} placeholder="sk-... (for cloud endpoints)" className="w-full px-4 py-3 bg-slate-800 border border-slate-600 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-purple-500" />
             <p className="text-xs text-slate-500 mt-1">Only needed for OpenAI, Together, etc. Leave blank for local LLMs.</p>
+          </div>
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block text-sm font-medium text-slate-300 mb-2">Max Tokens</label>
+              <input type="number" value={maxCompletionTokens} onChange={e => setMaxCompletionTokens(Number(e.target.value) || 4000)} placeholder="4000" min={100} max={32000} className="w-full px-4 py-3 bg-slate-800 border border-slate-600 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-purple-500" />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-300 mb-2">Reasoning Effort</label>
+              <select value={reasoningEffort} onChange={e => setReasoningEffort(e.target.value)} className="w-full px-4 py-3 bg-slate-800 border border-slate-600 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-purple-500">
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+              </select>
+            </div>
           </div>
           <label className="flex items-center gap-3 cursor-pointer">
             <input type="checkbox" checked={enableThinking} onChange={e => setEnableThinking(e.target.checked)} className="w-4 h-4 rounded bg-slate-700 border-slate-600 text-purple-600 focus:ring-purple-500" />
@@ -696,7 +808,7 @@ function JoinScreen({ roomCode, setRoomCode, playerName, setPlayerName, onJoin, 
   );
 }
 
-function GameScreen({ room, players, currentPlayer, phase, mode, challenge, seedWords, prompt, setPrompt, timeLeft, results, votes, scores, leaderboard, round, totalRounds, processingProgress, showTask, promptSubmitted, generatingChallenge, isHost, onStartGame, onPlayAgain, onSubmitPrompt, onCastVote, onStartVoting, onCalculateScores, onNextRound, onLeave }) {
+function GameScreen({ room, players, currentPlayer, phase, mode, challenge, seedWords, prompt, setPrompt, timeLeft, results, votes, scores, leaderboard, round, totalRounds, processingProgress, processingStatus, showTask, promptSubmitted, generatingChallenge, isHost, onStartGame, onPlayAgain, onSubmitPrompt, onCastVote, onStartVoting, onCalculateScores, onNextRound, onLeave }) {
   return (
     <div className="min-h-screen px-4 py-6">
       <div className="max-w-4xl mx-auto flex items-center justify-between mb-6">
@@ -710,7 +822,7 @@ function GameScreen({ room, players, currentPlayer, phase, mode, challenge, seed
         {phase === PHASES.LOBBY && <LobbyPhase players={players} currentPlayer={currentPlayer} isHost={isHost} onStartGame={onStartGame} roomCode={room.code} />}
         {phase === PHASES.TASK && showTask && mode && <TaskDisplay mode={mode} challenge={challenge} seedWords={seedWords} round={round} totalRounds={totalRounds} />}
         {phase === PHASES.PROMPTING && <PromptingPhase mode={mode} challenge={challenge} prompt={prompt} setPrompt={setPrompt} timeLeft={timeLeft} onSubmit={onSubmitPrompt} promptSubmitted={promptSubmitted} />}
-        {phase === PHASES.PROCESSING && <ProcessingPhase progress={processingProgress} isHost={isHost} />}
+        {phase === PHASES.PROCESSING && <ProcessingPhase progress={processingProgress} status={processingStatus} isHost={isHost} />}
         {phase === PHASES.RESULTS && <ResultsPhase results={results} isHost={isHost} onStartVoting={onStartVoting} />}
         {phase === PHASES.VOTING && <VotingPhase results={results} currentPlayer={currentPlayer} votes={votes} onCastVote={onCastVote} onCalculateScores={onCalculateScores} isHost={isHost} players={players} />}
         {phase === PHASES.SCORES && <ScoresPhase scores={scores} round={round} totalRounds={totalRounds} isHost={isHost} onNextRound={onNextRound} />}
@@ -812,12 +924,12 @@ function PromptingPhase({ mode, challenge, prompt, setPrompt, timeLeft, onSubmit
   );
 }
 
-function ProcessingPhase({ progress, isHost }) {
+function ProcessingPhase({ progress, status, isHost }) {
   return (
     <div className="animate-fade-in text-center py-16">
       <div className="text-6xl mb-6">🧠</div>
       <h2 className="text-2xl font-bold mb-4">{isHost ? 'Processing Prompts...' : 'Waiting for Host...'}</h2>
-      <p className="text-slate-400 mb-8">{isHost ? 'Sending prompts to the model' : 'The host is processing everyone prompts'}</p>
+      <p className="text-slate-400 mb-8">{status || (isHost ? 'Sending prompts to the model' : 'The host is processing everyone\'s prompts')}</p>
       <div className="max-w-md mx-auto">
         <div className="h-2 bg-slate-700 rounded-full overflow-hidden">
           <div className="h-full bg-gradient-to-r from-purple-500 to-pink-500 transition-all duration-500" style={{ width: `${progress}%` }} />
