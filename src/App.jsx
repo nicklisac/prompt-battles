@@ -151,6 +151,7 @@ export default function App() {
         setChallenge(message.challenge);
         setSeedWords(message.seedWords);
         setRound(message.round);
+        setPrompt('');
         roundDataRef.current.prompts = {};
         roundDataRef.current.results = {};
         roundDataRef.current.votes = [];
@@ -162,6 +163,7 @@ export default function App() {
         setTimeLeft(60);
         setShowTask(false);
         setPromptSubmitted(false);
+        setPrompt('');
         break;
       case 'prompt:submit':
         if (cur?.isHost) {
@@ -349,9 +351,21 @@ export default function App() {
     for (const p of players) roundDataRef.current.gameScores[p.id] = 0;
     generateAndBroadcastChallenge(1);
   };
+
+  // Host: Play again
+  const handlePlayAgain = () => {
+    setScores([]);
+    setLeaderboard([]);
+    setResults([]);
+    setVotes([]);
+    setPrompt('');
+    roundDataRef.current.gameScores = {};
+    for (const p of players) roundDataRef.current.gameScores[p.id] = 0;
+    generateAndBroadcastChallenge(1);
+  };
   
   // Host: Send a single prompt to the LLM
-  const processSinglePrompt = useCallback(async (playerId, playerName, playerPrompt) => {
+  const processSinglePrompt = useCallback(async (playerId, playerName, playerPrompt, getProgress) => {
     if (!currentPlayer?.isHost) return;
     if (roundDataRef.current.processed.has(playerId)) return;
     roundDataRef.current.processed.add(playerId);
@@ -363,28 +377,42 @@ export default function App() {
       broadcast({ type: 'round:processing' });
     }
 
+    let result;
     try {
       const response = await callLLM(
         room.hostEndpoint, room.hostModel,
         currentMode.systemPrompt, playerPrompt,
         room.hostApiKey, room.hostEnableThinking
       );
-      const result = { playerId, playerName, prompt: playerPrompt, response, renderMode: currentMode.renderMode };
-      setResults(prev => [...prev, result]);
-      broadcast({ type: 'round:result', ...result });
+      result = { playerId, playerName, prompt: playerPrompt, response, renderMode: currentMode.renderMode };
     } catch (err) {
       console.error(`Failed for ${playerName}:`, err);
-      const result = { playerId, playerName, prompt: playerPrompt, response: '[Error: Model failed to respond]', renderMode: currentMode.renderMode };
-      setResults(prev => [...prev, result]);
-      broadcast({ type: 'round:result', ...result });
+      result = { playerId, playerName, prompt: playerPrompt, response: '[Error: Model failed to respond]', renderMode: currentMode.renderMode };
     }
+
+    const progress = getProgress ? getProgress() : 0;
+    if (progress > 0) {
+      result.progress = progress;
+      setProcessingProgress(progress);
+    }
+
+    roundDataRef.current.results[playerId] = result;
+    setResults(prev => {
+      const existing = prev.findIndex(r => r.playerId === playerId);
+      if (existing >= 0) { const u = [...prev]; u[existing] = result; return u; }
+      return [...prev, result];
+    });
+    broadcast({ type: 'round:result', ...result });
 
     // Check if all prompts are done
     const submitted = playersRef.current.filter(p => roundDataRef.current.prompts[p.id]);
-    if (roundDataRef.current.processed.size >= submitted.length && submitted.length > 0) {
+    const completedCount = Object.keys(roundDataRef.current.results).length;
+    if (completedCount >= submitted.length && submitted.length > 0) {
       broadcast({ type: 'round:results-ready' });
       setPhase(PHASES.RESULTS);
     }
+
+    return result;
   }, [currentPlayer, room, phase, broadcast, callLLM]);
 
   const processSingleRef = useRef(null);
@@ -432,12 +460,18 @@ export default function App() {
       return;
     }
 
-    let done = 0;
-    for (const { playerId, playerName, prompt: pp } of playerPrompts) {
-      await processSinglePrompt(playerId, playerName, pp);
-      done++;
-      setProcessingProgress(Math.round((done / playerPrompts.length) * 100));
-    }
+    let completedCount = 0;
+    const totalPrompts = playerPrompts.length;
+    setProcessingProgress(0);
+
+    await Promise.all(
+      playerPrompts.map(({ playerId, playerName, prompt: pp }) =>
+        processSinglePrompt(playerId, playerName, pp, () => {
+          completedCount++;
+          return Math.round((completedCount / totalPrompts) * 100);
+        })
+      )
+    );
 
     if (playerPrompts.length > 0) {
       broadcast({ type: 'round:results-ready' });
@@ -567,7 +601,7 @@ export default function App() {
           scores={scores} leaderboard={leaderboard} round={round} totalRounds={totalRounds}
           processingProgress={processingProgress} showTask={showTask} promptSubmitted={promptSubmitted}
           generatingChallenge={generatingChallenge}
-          isHost={isHost} onStartGame={handleStartGame} onSubmitPrompt={handleSubmitPrompt}
+          isHost={isHost} onStartGame={handleStartGame} onPlayAgain={handlePlayAgain} onSubmitPrompt={handleSubmitPrompt}
           onCastVote={handleCastVote} onStartVoting={handleStartVoting} onCalculateScores={handleCalculateScores}
           onNextRound={handleNextRound} onLeave={handleLeave}
         />
@@ -662,7 +696,7 @@ function JoinScreen({ roomCode, setRoomCode, playerName, setPlayerName, onJoin, 
   );
 }
 
-function GameScreen({ room, players, currentPlayer, phase, mode, challenge, seedWords, prompt, setPrompt, timeLeft, results, votes, scores, leaderboard, round, totalRounds, processingProgress, showTask, promptSubmitted, generatingChallenge, isHost, onStartGame, onSubmitPrompt, onCastVote, onStartVoting, onCalculateScores, onNextRound, onLeave }) {
+function GameScreen({ room, players, currentPlayer, phase, mode, challenge, seedWords, prompt, setPrompt, timeLeft, results, votes, scores, leaderboard, round, totalRounds, processingProgress, showTask, promptSubmitted, generatingChallenge, isHost, onStartGame, onPlayAgain, onSubmitPrompt, onCastVote, onStartVoting, onCalculateScores, onNextRound, onLeave }) {
   return (
     <div className="min-h-screen px-4 py-6">
       <div className="max-w-4xl mx-auto flex items-center justify-between mb-6">
@@ -680,7 +714,7 @@ function GameScreen({ room, players, currentPlayer, phase, mode, challenge, seed
         {phase === PHASES.RESULTS && <ResultsPhase results={results} isHost={isHost} onStartVoting={onStartVoting} />}
         {phase === PHASES.VOTING && <VotingPhase results={results} currentPlayer={currentPlayer} votes={votes} onCastVote={onCastVote} onCalculateScores={onCalculateScores} isHost={isHost} players={players} />}
         {phase === PHASES.SCORES && <ScoresPhase scores={scores} round={round} totalRounds={totalRounds} isHost={isHost} onNextRound={onNextRound} />}
-        {phase === PHASES.FINISHED && <FinishedPhase leaderboard={leaderboard} />}
+        {phase === PHASES.FINISHED && <FinishedPhase leaderboard={leaderboard} isHost={isHost} onPlayAgain={onPlayAgain} generatingChallenge={generatingChallenge} />}
       </div>
     </div>
   );
@@ -801,8 +835,18 @@ function ResultsPhase({ results, isHost, onStartVoting }) {
       <div className="space-y-6 mb-8">
         {results.map((result, index) => (
           <div key={result.playerId} className="bg-slate-800/50 rounded-xl p-6 border border-slate-700">
-            <div className="flex items-center gap-2 mb-3">
-              <span className="px-2 py-1 bg-purple-900/50 rounded text-sm font-mono">Player {String.fromCharCode(65 + index)}</span>
+            <div className="flex items-center justify-between mb-3">
+              <div className="flex items-center gap-2">
+                <span className="px-2 py-1 bg-purple-900/50 rounded text-sm font-mono">Player {String.fromCharCode(65 + index)}</span>
+              </div>
+              <button
+                onClick={() => downloadResult(result, index)}
+                title="Download result"
+                className="px-2.5 py-1 bg-slate-700/50 hover:bg-slate-700 border border-slate-600 rounded text-xs text-slate-300 hover:text-white transition-all flex items-center gap-1 cursor-pointer"
+              >
+                <span>↓</span>
+                <span>Download</span>
+              </button>
             </div>
             <div className="mb-3">
               <div className="text-xs text-slate-500 mb-1">Prompt:</div>
@@ -836,15 +880,29 @@ function VotingPhase({ results, currentPlayer, votes, onCastVote, onCalculateSco
           const isSelf = players.length > 1 && result.playerId === currentPlayer?.id;
           const isSelected = myVote === result.playerId;
           return (
-            <button key={result.playerId} onClick={() => !isSelf && onCastVote(result.playerId)} disabled={isSelf}
-              className={`w-full text-left p-4 rounded-xl border-2 transition-all ${isSelf ? 'border-slate-700 opacity-50 cursor-not-allowed' : isSelected ? 'border-purple-500 bg-purple-900/20' : 'border-slate-700 hover:border-purple-400 bg-slate-800/50'}`}>
-              <div className="flex items-center gap-2 mb-2">
-                <span className="px-2 py-1 bg-purple-900/50 rounded text-sm font-mono">Player {String.fromCharCode(65 + index)}</span>
-                {isSelf && <span className="text-xs text-slate-500">(you)</span>}
-                {isSelected && <span className="text-xs text-purple-400">✓ voted</span>}
+            <div key={result.playerId} onClick={() => !isSelf && onCastVote(result.playerId)}
+              className={`w-full text-left p-4 rounded-xl border-2 transition-all ${isSelf ? 'border-slate-700 opacity-50 cursor-not-allowed' : isSelected ? 'border-purple-500 bg-purple-900/20 cursor-pointer' : 'border-slate-700 hover:border-purple-400 bg-slate-800/50 cursor-pointer'}`}>
+              <div className="flex items-center justify-between mb-2">
+                <div className="flex items-center gap-2">
+                  <span className="px-2 py-1 bg-purple-900/50 rounded text-sm font-mono">Player {String.fromCharCode(65 + index)}</span>
+                  {isSelf && <span className="text-xs text-slate-500">(you)</span>}
+                  {isSelected && <span className="text-xs text-purple-400">✓ voted</span>}
+                </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    downloadResult(result, index);
+                  }}
+                  title="Download result"
+                  className="px-2.5 py-1 bg-slate-700/50 hover:bg-slate-700 border border-slate-600 rounded text-xs text-slate-300 hover:text-white transition-all flex items-center gap-1 cursor-pointer"
+                >
+                  <span>↓</span>
+                  <span>Download</span>
+                </button>
               </div>
               <div className="text-xs text-slate-500 truncate">{getResultLabel(result.response)}</div>
-            </button>
+            </div>
           );
         })}
       </div>
@@ -890,14 +948,14 @@ function ScoresPhase({ scores, round, totalRounds, isHost, onNextRound }) {
   );
 }
 
-function FinishedPhase({ leaderboard }) {
+function FinishedPhase({ leaderboard, isHost, onPlayAgain, generatingChallenge }) {
   const sorted = [...leaderboard].sort((a, b) => b.totalScore - a.totalScore);
   return (
     <div className="animate-fade-in text-center py-8">
       <div className="text-6xl mb-6">🏆</div>
       <h2 className="text-3xl font-bold mb-2">Game Over!</h2>
       <p className="text-slate-400 mb-8">Final Leaderboard</p>
-      <div className="space-y-4 max-w-md mx-auto">
+      <div className="space-y-4 max-w-md mx-auto mb-8">
         {sorted.map((entry, index) => (
           <div key={index} className={`flex items-center justify-between p-4 rounded-xl ${index === 0 ? 'bg-gradient-to-r from-yellow-900/30 to-amber-900/30 border-2 border-yellow-500/50' : 'bg-slate-800/50 border border-slate-700'}`}>
             <div className="flex items-center gap-3">
@@ -908,12 +966,54 @@ function FinishedPhase({ leaderboard }) {
           </div>
         ))}
       </div>
+      {isHost && (
+        <div className="text-center">
+          <button
+            onClick={onPlayAgain}
+            disabled={generatingChallenge}
+            className="px-8 py-4 bg-gradient-to-r from-purple-600 to-pink-600 rounded-xl text-xl font-semibold hover:from-purple-500 hover:to-pink-500 transition-all transform hover:scale-105 shadow-lg shadow-purple-500/25 disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {generatingChallenge ? 'Generating New Game...' : 'Play Again'}
+          </button>
+        </div>
+      )}
+      {!isHost && <p className="text-center text-slate-500">Waiting for host to start a new game...</p>}
     </div>
   );
 }
 
 function isSvgResult(response) {
   return response.trim().startsWith('<svg') || response.trim().startsWith('<?xml');
+}
+
+function downloadResult(result, index) {
+  const mode = result.renderMode || 'text';
+  const response = result.response || '';
+  const cleanContent = response.startsWith('```')
+    ? response.replace(/^```(\w*)\s*/i, '').replace(/\s*```$/i, '').trim()
+    : response;
+
+  let ext = 'txt';
+  let mimeType = 'text/plain';
+
+  if (mode === 'svg' || isSvgResult(response)) {
+    ext = 'svg';
+    mimeType = 'image/svg+xml';
+  } else if (mode === 'html' || cleanContent.startsWith('<!DOCTYPE') || cleanContent.startsWith('<html')) {
+    ext = 'html';
+    mimeType = 'text/html';
+  }
+
+  const filename = `result-player-${String.fromCharCode(65 + (index ?? 0))}.${ext}`;
+  const blob = new Blob([cleanContent], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 }
 
 function sanitizeSvg(html) {
