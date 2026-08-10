@@ -10,37 +10,56 @@ export function useLLM() {
 
     const maxCompletionTokens = options?.maxCompletionTokens ?? options?.max_completion_tokens ?? 4000;
     const reasoningEffort = options?.reasoningEffort ?? options?.reasoning_effort;
+    const apiFormat = options?.apiFormat ?? 'openai';
 
     try {
-      const headers = { 'Content-Type': 'application/json' };
-      if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
-
-      // Build messages array - some servers don't support system messages
-      const messages = [];
-      if (systemPrompt) {
-        messages.push({ role: 'system', content: systemPrompt });
-      }
-      messages.push({ role: 'user', content: userPrompt });
-
-      const body = {
-        model: modelName,
-        messages,
-        // Use both field names for compatibility - servers ignore what they don't need
-        max_tokens: maxCompletionTokens,
-        max_completion_tokens: maxCompletionTokens,
-        temperature: 1,
-      };
-
-      // Only add reasoning fields if explicitly enabled AND a reasoning effort is set
-      if (enableThinking && reasoningEffort) {
-        body.reasoning_effort = reasoningEffort;
-      }
-
       // Normalize endpoint: strip trailing slash to avoid double-slash URLs
       const normalizedEndpoint = endpoint.replace(/\/+$/, '');
-      const url = `${normalizedEndpoint}/chat/completions`;
 
-      const response = await fetch(url, {
+      let url, headers, body, response;
+
+      if (apiFormat === 'anthropic') {
+        // Anthropic uses /v1/messages, not /chat/completions
+        url = `${normalizedEndpoint}/v1/messages`;
+        headers = {
+          'Content-Type': 'application/json',
+          'x-api-key': apiKey,
+          'anthropic-version': '2023-06-01',
+        };
+        body = {
+          model: modelName,
+          system: systemPrompt,
+          messages: [{ role: 'user', content: userPrompt }],
+          max_tokens: maxCompletionTokens,
+          temperature: 1,
+        };
+      } else {
+        // OpenAI-compatible format (default)
+        url = `${normalizedEndpoint}/chat/completions`;
+        headers = { 'Content-Type': 'application/json' };
+        if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
+
+        // Build messages array
+        const messages = [];
+        if (systemPrompt) {
+          messages.push({ role: 'system', content: systemPrompt });
+        }
+        messages.push({ role: 'user', content: userPrompt });
+
+        body = {
+          model: modelName,
+          messages,
+          max_tokens: maxCompletionTokens,
+          max_completion_tokens: maxCompletionTokens,
+          temperature: 1,
+        };
+
+        if (enableThinking && reasoningEffort) {
+          body.reasoning_effort = reasoningEffort;
+        }
+      }
+
+      response = await fetch(url, {
         method: 'POST',
         headers,
         body: JSON.stringify(body),
@@ -48,7 +67,6 @@ export function useLLM() {
       });
 
       if (!response.ok) {
-        // Try to parse the server's error message for better diagnostics
         let errorMessage = `LLM error: ${response.status} ${response.statusText}`;
         try {
           const errorData = await response.json();
@@ -64,8 +82,16 @@ export function useLLM() {
       }
 
       const data = await response.json();
-      const msg = data.choices?.[0]?.message;
-      let content = msg?.content?.trim();
+
+      // Parse response based on API format
+      let content;
+      if (apiFormat === 'anthropic') {
+        content = data.content?.[0]?.text?.trim();
+      } else {
+        const msg = data.choices?.[0]?.message;
+        content = msg?.content?.trim();
+      }
+
       if (!content) throw new Error('Empty response from model');
 
       // Clean up SVG output - remove markdown code fences

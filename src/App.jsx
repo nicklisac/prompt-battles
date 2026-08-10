@@ -318,7 +318,7 @@ export default function App() {
         'Say "OK" in one word.',
         apiKey,
         enableThinking,
-        { maxCompletionTokens, reasoningEffort }
+        { maxCompletionTokens, reasoningEffort, apiFormat: selectedProvider?.apiFormat || 'openai' }
       );
       setEndpointVerified(true);
       setTestError('');
@@ -341,6 +341,7 @@ export default function App() {
       hostEndpoint: endpoint,
       hostModel: modelName,
       hostApiKey: apiKey,
+      hostApiFormat: selectedProvider?.apiFormat || 'openai',
       hostEnableThinking: enableThinking,
       hostMaxCompletionTokens: maxCompletionTokens,
       hostReasoningEffort: reasoningEffort,
@@ -431,6 +432,7 @@ export default function App() {
           {
             maxCompletionTokens: room.hostMaxCompletionTokens,
             reasoningEffort: room.hostReasoningEffort,
+            apiFormat: room.hostApiFormat || 'openai',
           }
         );
 
@@ -628,7 +630,7 @@ export default function App() {
               'You are a judge. Be decisive.',
               generateTiebreakerPrompt({ description: challenge }, tiedSubmissions),
               room.hostApiKey, room.hostEnableThinking,
-              { maxCompletionTokens: room.hostMaxCompletionTokens, reasoningEffort: room.hostReasoningEffort }
+              { maxCompletionTokens: room.hostMaxCompletionTokens, reasoningEffort: room.hostReasoningEffort, apiFormat: room.hostApiFormat || 'openai' }
             );
             if (raw && raw.trim()) {
               modelResponse = raw;
@@ -785,7 +787,14 @@ function CreateScreen({
     if (config.maxTokens !== undefined) setMaxCompletionTokens(config.maxTokens);
     if (config.reasoningEffort !== undefined) setReasoningEffort(config.reasoningEffort);
     if (config.enableThinking !== undefined) setEnableThinking(config.enableThinking);
-    if (config.providerId) setSelectedProvider(getProviderById(config.providerId));
+    if (config.providerId) {
+      const prov = getProviderById(config.providerId);
+      setSelectedProvider(prov);
+      // Override provider's apiFormat if config has its own
+      if (config.apiFormat && prov) {
+        prov.apiFormat = config.apiFormat;
+      }
+    }
     if (setEndpointVerified) setEndpointVerified(false);
     setShowModelSearch(false);
     setAvailableModels([]);
@@ -816,6 +825,7 @@ function CreateScreen({
         id: Date.now().toString(),
         name: name.trim(),
         providerId: selectedProvider?.id || 'custom',
+        apiFormat: selectedProvider?.apiFormat || 'openai',
         endpoint,
         apiKey,
         modelName,
