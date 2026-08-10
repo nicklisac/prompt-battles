@@ -11,11 +11,13 @@ export function useLLM() {
     const maxCompletionTokens = options?.maxCompletionTokens ?? options?.max_completion_tokens ?? 4000;
     const reasoningEffort = options?.reasoningEffort ?? options?.reasoning_effort;
     const apiFormat = options?.apiFormat ?? 'openai';
-    const apiKeyInQuery = options?.apiKeyInQuery ?? false;
 
     try {
-      // Normalize endpoint: strip trailing slash to avoid double-slash URLs
-      const normalizedEndpoint = endpoint.replace(/\/+$/, '');
+      // Normalize endpoint: ensure protocol, strip trailing slash
+      let normalizedEndpoint = endpoint.replace(/\/+$/, '');
+      if (!normalizedEndpoint.match(/^https?:\/\//i)) {
+        normalizedEndpoint = `https://${normalizedEndpoint}`;
+      }
 
       let url, headers, body, response;
 
@@ -36,14 +38,8 @@ export function useLLM() {
       } else {
         // OpenAI-compatible format (default)
         url = `${normalizedEndpoint}/chat/completions`;
-
-        // Some providers (Google) need API key as query param
-        if (apiKeyInQuery && apiKey) {
-          url += `?key=${encodeURIComponent(apiKey)}`;
-        }
-
         headers = { 'Content-Type': 'application/json' };
-        if (apiKey && !apiKeyInQuery) headers['Authorization'] = `Bearer ${apiKey}`;
+        if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
 
         // Build messages array
         const messages = [];
@@ -56,10 +52,9 @@ export function useLLM() {
           model: modelName,
           messages,
           max_tokens: maxCompletionTokens,
-          max_completion_tokens: maxCompletionTokens,
-          temperature: 1,
         };
 
+        // Only add optional fields that the provider supports
         if (enableThinking && reasoningEffort) {
           body.reasoning_effort = reasoningEffort;
         }
