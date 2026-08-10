@@ -90,10 +90,16 @@ export default function App() {
   // Store for round data
   const roundDataRef = useRef({ prompts: {}, results: {}, votes: [], gameScores: {}, processed: new Set() });
   
+  const handleSubmitPromptRef = useRef(null);
+  useEffect(() => {
+    handleSubmitPromptRef.current = handleSubmitPrompt;
+  });
+
   // Timer for prompting phase
   useEffect(() => {
     if (phase !== PHASES.PROMPTING) return;
     if (timeLeft <= 0) {
+      if (handleSubmitPromptRef.current) handleSubmitPromptRef.current();
       if (currentPlayer?.isHost && processPromptsRef.current) processPromptsRef.current();
       return;
     }
@@ -185,14 +191,20 @@ export default function App() {
       case 'round:voting':
         setPhase(PHASES.VOTING);
         break;
-      case 'vote:cast':
-        roundDataRef.current.votes.push(message);
+      case 'vote:cast': {
+        const existingRefIdx = roundDataRef.current.votes.findIndex(v => v.voterId === message.voterId);
+        if (existingRefIdx >= 0) {
+          roundDataRef.current.votes[existingRefIdx] = message;
+        } else {
+          roundDataRef.current.votes.push(message);
+        }
         setVotes(prev => {
           const existing = prev.findIndex(v => v.voterId === message.voterId);
           if (existing >= 0) { const u = [...prev]; u[existing] = message; return u; }
           return [...prev, message];
         });
         break;
+      }
       case 'round:scores':
         setPhase(PHASES.SCORES);
         setScores(message.scores);
@@ -389,8 +401,36 @@ export default function App() {
     setPhase(PHASES.PROCESSING);
     broadcast({ type: 'round:processing' });
 
+    await new Promise(resolve => setTimeout(resolve, 500));
+
     const prompts = roundDataRef.current.prompts;
     const playerPrompts = playersRef.current.filter(p => prompts[p.id]).map(p => ({ playerId: p.id, playerName: p.name, prompt: prompts[p.id] }));
+
+    if (playerPrompts.length === 0) {
+      const currentMode = modeRef.current;
+      const placeholders = playersRef.current.map(p => ({
+        playerId: p.id,
+        playerName: p.name,
+        prompt: '[No prompt submitted]',
+        response: 'No prompt was submitted for this round.',
+        renderMode: currentMode?.renderMode || 'text'
+      }));
+
+      for (const result of placeholders) {
+        roundDataRef.current.results[result.playerId] = result;
+        setResults(prev => {
+          const existing = prev.findIndex(r => r.playerId === result.playerId);
+          if (existing >= 0) { const u = [...prev]; u[existing] = result; return u; }
+          return [...prev, result];
+        });
+        broadcast({ type: 'round:result', ...result });
+      }
+
+      setProcessingProgress(100);
+      broadcast({ type: 'round:results-ready' });
+      setPhase(PHASES.RESULTS);
+      return;
+    }
 
     let done = 0;
     for (const { playerId, playerName, prompt: pp } of playerPrompts) {
@@ -433,8 +473,14 @@ export default function App() {
   
   // Player: Cast vote
   const handleCastVote = (targetPlayerId) => {
-    if (targetPlayerId === currentPlayer.id) return;
+    if (players.length > 1 && targetPlayerId === currentPlayer.id) return;
     const vote = { voterId: currentPlayer.id, voterName: currentPlayer.name, targetPlayerId, round };
+    const existingRefIdx = roundDataRef.current.votes.findIndex(v => v.voterId === currentPlayer.id);
+    if (existingRefIdx >= 0) {
+      roundDataRef.current.votes[existingRefIdx] = vote;
+    } else {
+      roundDataRef.current.votes.push(vote);
+    }
     setVotes(prev => {
       const existing = prev.findIndex(v => v.voterId === currentPlayer.id);
       if (existing >= 0) { const u = [...prev]; u[existing] = vote; return u; }
@@ -757,7 +803,6 @@ function ResultsPhase({ results, isHost, onStartVoting }) {
           <div key={result.playerId} className="bg-slate-800/50 rounded-xl p-6 border border-slate-700">
             <div className="flex items-center gap-2 mb-3">
               <span className="px-2 py-1 bg-purple-900/50 rounded text-sm font-mono">Player {String.fromCharCode(65 + index)}</span>
-              <span className="text-slate-400 text-sm">{result.playerName}</span>
             </div>
             <div className="mb-3">
               <div className="text-xs text-slate-500 mb-1">Prompt:</div>
@@ -781,21 +826,20 @@ function ResultsPhase({ results, isHost, onStartVoting }) {
 
 function VotingPhase({ results, currentPlayer, votes, onCastVote, onCalculateScores, isHost, players }) {
   const myVote = votes.find(v => v.voterId === currentPlayer?.id)?.targetPlayerId;
-  const eligibleVoters = players.filter(p => !p.isHost || players.length > 2);
+  const eligibleVoters = players;
   return (
     <div className="animate-fade-in">
       <h2 className="text-2xl font-bold text-center mb-2">Vote!</h2>
       <p className="text-center text-slate-400 mb-6">Pick your favorite (cannot vote for yourself)</p>
       <div className="space-y-4 mb-8">
         {results.map((result, index) => {
-          const isSelf = result.playerId === currentPlayer?.id;
+          const isSelf = players.length > 1 && result.playerId === currentPlayer?.id;
           const isSelected = myVote === result.playerId;
           return (
             <button key={result.playerId} onClick={() => !isSelf && onCastVote(result.playerId)} disabled={isSelf}
               className={`w-full text-left p-4 rounded-xl border-2 transition-all ${isSelf ? 'border-slate-700 opacity-50 cursor-not-allowed' : isSelected ? 'border-purple-500 bg-purple-900/20' : 'border-slate-700 hover:border-purple-400 bg-slate-800/50'}`}>
               <div className="flex items-center gap-2 mb-2">
                 <span className="px-2 py-1 bg-purple-900/50 rounded text-sm font-mono">Player {String.fromCharCode(65 + index)}</span>
-                <span className="text-slate-400 text-sm">{result.playerName}</span>
                 {isSelf && <span className="text-xs text-slate-500">(you)</span>}
                 {isSelected && <span className="text-xs text-purple-400">✓ voted</span>}
               </div>
@@ -805,7 +849,7 @@ function VotingPhase({ results, currentPlayer, votes, onCastVote, onCalculateSco
         })}
       </div>
       <div className="text-center mb-4"><span className="text-slate-400">{votes.length} of {eligibleVoters.length} votes cast</span></div>
-      {isHost && votes.length >= eligibleVoters.length && (
+      {isHost && (votes.length >= eligibleVoters.length || players.length === 1) && (
         <div className="text-center">
           <button onClick={onCalculateScores} className="px-8 py-4 bg-gradient-to-r from-green-600 to-emerald-600 rounded-xl text-xl font-semibold hover:from-green-500 hover:to-emerald-500 transition-all transform hover:scale-105">Calculate Scores</button>
         </div>
