@@ -40,9 +40,6 @@ export function useLLM() {
       const normalizedEndpoint = endpoint.replace(/\/+$/, '');
       const url = `${normalizedEndpoint}/chat/completions`;
 
-      console.log('[LLM] Request URL:', url);
-      console.log('[LLM] Request body:', JSON.stringify(body, null, 2));
-
       const response = await fetch(url, {
         method: 'POST',
         headers,
