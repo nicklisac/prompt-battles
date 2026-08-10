@@ -4,6 +4,8 @@ import { useLLM } from './hooks/useLLM';
 import { getModeForRound } from './utils/modes';
 import { generateChallenge } from './utils/promptGenerator';
 import { tallyVotes, findTie, generateTiebreakerPrompt, parseTiebreakerResponse } from './utils/scoring';
+import { PROVIDERS, getProviderById } from './utils/providers';
+import { useSavedConfigs } from './hooks/useSavedConfigs';
 
 const PHASES = { LOBBY: 'lobby', TASK: 'task', PROMPTING: 'prompting', PROCESSING: 'processing', RESULTS: 'results', VOTING: 'voting', SCORES: 'scores', FINISHED: 'finished' };
 
@@ -29,6 +31,12 @@ export default function App() {
   const [endpointVerified, setEndpointVerified] = useState(false);
   const [testingEndpoint, setTestingEndpoint] = useState(false);
   const [testError, setTestError] = useState('');
+
+  const [selectedProvider, setSelectedProvider] = useState(null);
+  const [showModelSearch, setShowModelSearch] = useState(false);
+  const [availableModels, setAvailableModels] = useState([]);
+  const [searchingModels, setSearchingModels] = useState(false);
+  const { configs, saveConfig, deleteConfig, fetchModels } = useSavedConfigs();
 
   useEffect(() => { localStorage.setItem('pb_endpoint', endpoint); }, [endpoint]);
   useEffect(() => { localStorage.setItem('pb_apikey', apiKey); }, [apiKey]);
@@ -689,7 +697,24 @@ export default function App() {
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-purple-900 to-slate-900">
       {screen === 'home' && <HomeScreen onCreate={() => setScreen('create')} onJoin={() => setScreen('join')} />}
-      {screen === 'create' && <CreateScreen endpoint={endpoint} setEndpoint={setEndpoint} apiKey={apiKey} setApiKey={setApiKey} modelName={modelName} setModelName={setModelName} enableThinking={enableThinking} setEnableThinking={setEnableThinking} maxCompletionTokens={maxCompletionTokens} setMaxCompletionTokens={setMaxCompletionTokens} reasoningEffort={reasoningEffort} setReasoningEffort={setReasoningEffort} onCreate={handleCreateRoom} onBack={() => setScreen('home')} onTest={handleTestEndpoint} testing={testingEndpoint} verified={endpointVerified} testError={testError} />}
+      {screen === 'create' && (
+        <CreateScreen
+          endpoint={endpoint} setEndpoint={setEndpoint}
+          apiKey={apiKey} setApiKey={setApiKey}
+          modelName={modelName} setModelName={setModelName}
+          enableThinking={enableThinking} setEnableThinking={setEnableThinking}
+          maxCompletionTokens={maxCompletionTokens} setMaxCompletionTokens={setMaxCompletionTokens}
+          reasoningEffort={reasoningEffort} setReasoningEffort={setReasoningEffort}
+          selectedProvider={selectedProvider} setSelectedProvider={setSelectedProvider}
+          showModelSearch={showModelSearch} setShowModelSearch={setShowModelSearch}
+          availableModels={availableModels} setAvailableModels={setAvailableModels}
+          searchingModels={searchingModels} setSearchingModels={setSearchingModels}
+          configs={configs} saveConfig={saveConfig} deleteConfig={deleteConfig} fetchModels={fetchModels}
+          setEndpointVerified={setEndpointVerified}
+          onCreate={handleCreateRoom} onBack={() => setScreen('home')}
+          onTest={handleTestEndpoint} testing={testingEndpoint} verified={endpointVerified} testError={testError}
+        />
+      )}
       {screen === 'join' && <JoinScreen roomCode={roomCode} setRoomCode={setRoomCode} playerName={playerName} setPlayerName={setPlayerName} onJoin={handleJoinRoom} onBack={() => setScreen('home')} />}
       {screen === 'game' && room && (
         <GameScreen
@@ -723,54 +748,380 @@ function HomeScreen({ onCreate, onJoin }) {
   );
 }
 
-function CreateScreen({ endpoint, setEndpoint, apiKey, setApiKey, modelName, setModelName, enableThinking, setEnableThinking, maxCompletionTokens, setMaxCompletionTokens, reasoningEffort, setReasoningEffort, onCreate, onBack, onTest, testing, verified, testError }) {
+function CreateScreen({
+  endpoint, setEndpoint,
+  apiKey, setApiKey,
+  modelName, setModelName,
+  enableThinking, setEnableThinking,
+  maxCompletionTokens, setMaxCompletionTokens,
+  reasoningEffort, setReasoningEffort,
+  selectedProvider, setSelectedProvider,
+  showModelSearch, setShowModelSearch,
+  availableModels, setAvailableModels,
+  searchingModels, setSearchingModels,
+  configs, saveConfig, deleteConfig, fetchModels,
+  setEndpointVerified,
+  onCreate, onBack, onTest, testing, verified, testError
+}) {
+  useEffect(() => {
+    if (!selectedProvider && endpoint) {
+      const match = PROVIDERS.find(p => p.defaultEndpoint && p.defaultEndpoint === endpoint);
+      if (match) setSelectedProvider(match);
+    }
+  }, [endpoint, selectedProvider, setSelectedProvider]);
+
+  const handleSelectProvider = (provider) => {
+    setSelectedProvider(provider);
+    if (provider.defaultEndpoint) setEndpoint(provider.defaultEndpoint);
+    if (setEndpointVerified) setEndpointVerified(false);
+    setShowModelSearch(false);
+    setAvailableModels([]);
+  };
+
+  const handleSelectConfig = (config) => {
+    if (config.endpoint !== undefined) setEndpoint(config.endpoint);
+    if (config.apiKey !== undefined) setApiKey(config.apiKey);
+    if (config.modelName !== undefined) setModelName(config.modelName);
+    if (config.maxTokens !== undefined) setMaxCompletionTokens(config.maxTokens);
+    if (config.reasoningEffort !== undefined) setReasoningEffort(config.reasoningEffort);
+    if (config.enableThinking !== undefined) setEnableThinking(config.enableThinking);
+    if (config.providerId) setSelectedProvider(getProviderById(config.providerId));
+    if (setEndpointVerified) setEndpointVerified(false);
+    setShowModelSearch(false);
+    setAvailableModels([]);
+  };
+
+  const handleFetchModels = async () => {
+    if (!endpoint) return;
+    setSearchingModels(true);
+    try {
+      const list = await fetchModels(endpoint, apiKey);
+      setAvailableModels(list);
+      setShowModelSearch(true);
+    } catch {
+      setAvailableModels([]);
+      setShowModelSearch(true);
+    } finally {
+      setSearchingModels(false);
+    }
+  };
+
+  const handleSaveConfig = () => {
+    const defaultName = selectedProvider
+      ? `${selectedProvider.name} Config`
+      : (modelName ? `${modelName} Config` : 'My LLM Config');
+    const name = window.prompt('Enter a name for this configuration:', defaultName);
+    if (name && name.trim()) {
+      saveConfig({
+        id: Date.now().toString(),
+        name: name.trim(),
+        providerId: selectedProvider?.id || 'custom',
+        endpoint,
+        apiKey,
+        modelName,
+        maxTokens: maxCompletionTokens,
+        reasoningEffort,
+        enableThinking,
+      });
+    }
+  };
+
+  const showApiKey = !selectedProvider || selectedProvider.needsApiKey || selectedProvider.id === 'custom';
+
   return (
-    <div className="flex flex-col items-center justify-center min-h-screen px-4">
-      <div className="w-full max-w-md animate-fade-in">
-        <h2 className="text-3xl font-bold text-center mb-8">Create Game</h2>
-        <div className="space-y-6">
-          <div>
-            <label className="block text-sm font-medium text-slate-300 mb-2">LLM Endpoint URL</label>
-            <input type="text" value={endpoint} onChange={e => setEndpoint(e.target.value)} placeholder="http://localhost:1234/v1" className="w-full px-4 py-3 bg-slate-800 border border-slate-600 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-purple-500" />
-            <p className="text-xs text-slate-500 mt-1">OpenAI-compatible API (LM Studio, Ollama, etc.)</p>
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-slate-300 mb-2">Model Name</label>
-            <input type="text" value={modelName} onChange={e => setModelName(e.target.value)} placeholder="e.g., llama-3.1-8b" className="w-full px-4 py-3 bg-slate-800 border border-slate-600 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-purple-500" />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-slate-300 mb-2">API Key (optional)</label>
-            <input type="password" value={apiKey} onChange={e => setApiKey(e.target.value)} placeholder="sk-... (for cloud endpoints)" className="w-full px-4 py-3 bg-slate-800 border border-slate-600 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-purple-500" />
-            <p className="text-xs text-slate-500 mt-1">Only needed for OpenAI, Together, etc. Leave blank for local LLMs.</p>
-          </div>
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium text-slate-300 mb-2">Max Tokens</label>
-              <input type="number" value={maxCompletionTokens} onChange={e => setMaxCompletionTokens(Number(e.target.value) || 4000)} placeholder="4000" min={100} max={32000} className="w-full px-4 py-3 bg-slate-800 border border-slate-600 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-purple-500" />
+    <div className="flex flex-col items-center justify-center min-h-screen px-4 py-8">
+      <div className="w-full max-w-xl animate-fade-in space-y-6">
+        <h2 className="text-3xl font-bold text-center mb-6">Create Game</h2>
+
+        {/* 1. Quick Start / Saved Configurations */}
+        <div className="bg-slate-800/60 border border-purple-500/30 rounded-xl p-4 shadow-lg">
+          <h3 className="text-sm font-semibold text-purple-300 uppercase tracking-wider mb-3 flex items-center gap-2">
+            <span>⚡</span> Quick Start
+          </h3>
+          {configs && configs.length > 0 ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {configs.map(config => {
+                const prov = getProviderById(config.providerId);
+                return (
+                  <div
+                    key={config.id}
+                    onClick={() => handleSelectConfig(config)}
+                    className="group relative flex items-center justify-between p-3 bg-purple-950/40 border border-purple-500/40 hover:border-purple-400 rounded-lg cursor-pointer transition-all hover:bg-purple-900/40"
+                  >
+                    <div className="min-w-0 pr-6">
+                      <div className="text-sm font-medium text-purple-200 truncate flex items-center gap-1.5">
+                        <span>{prov?.icon || '⚙️'}</span>
+                        <span className="truncate">Quick Start: {config.name}</span>
+                      </div>
+                      <div className="text-xs text-purple-300/70 truncate mt-0.5">
+                        {config.modelName || config.endpoint || 'Default'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        deleteConfig(config.id);
+                      }}
+                      title="Delete configuration"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-red-400 hover:bg-red-500/10 rounded transition-all"
+                    >
+                      🗑️
+                    </button>
+                  </div>
+                );
+              })}
             </div>
-            <div>
-              <label className="block text-sm font-medium text-slate-300 mb-2">Reasoning Effort</label>
-              <select value={reasoningEffort} onChange={e => setReasoningEffort(e.target.value)} className="w-full px-4 py-3 bg-slate-800 border border-slate-600 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-purple-500">
-                <option value="low">Low</option>
-                <option value="medium">Medium</option>
-                <option value="high">High</option>
-              </select>
-            </div>
-          </div>
-          <label className="flex items-center gap-3 cursor-pointer">
-            <input type="checkbox" checked={enableThinking} onChange={e => setEnableThinking(e.target.checked)} className="w-4 h-4 rounded bg-slate-700 border-slate-600 text-purple-600 focus:ring-purple-500" />
-            <span className="text-sm text-slate-300">Enable thinking (reasoning models)</span>
-          </label>
-          <button onClick={onTest} disabled={testing || !endpoint || !modelName} className="w-full px-4 py-3 bg-slate-700 border border-slate-600 rounded-lg font-semibold disabled:opacity-50 disabled:cursor-not-allowed hover:bg-slate-600 transition-all">
-            {testing ? 'Testing...' : 'Test Connection'}
-          </button>
-          {verified && <p className="text-center text-sm text-green-400">Connection successful!</p>}
-          {testError && <p className="text-center text-sm text-red-400">{testError}</p>}
-          <div className="flex gap-3 pt-2">
-            <button onClick={onBack} className="flex-1 px-4 py-3 bg-slate-800 border border-slate-600 rounded-lg hover:border-slate-500 transition-all">Back</button>
-            <button onClick={onCreate} disabled={!verified} className="flex-1 px-4 py-3 bg-gradient-to-r from-purple-600 to-pink-600 rounded-lg font-semibold disabled:opacity-50 disabled:cursor-not-allowed hover:from-purple-500 hover:to-pink-500 transition-all">Create</button>
+          ) : (
+            <p className="text-sm text-slate-500 italic">No saved configs yet</p>
+          )}
+        </div>
+
+        {/* 2. Provider Selector */}
+        <div>
+          <label className="block text-sm font-medium text-slate-300 mb-2">Select Provider</label>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+            {PROVIDERS.map(p => {
+              const isSelected = selectedProvider?.id === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => handleSelectProvider(p)}
+                  className={`flex flex-col text-left p-3 rounded-xl border transition-all ${
+                    isSelected
+                      ? 'border-purple-500 bg-purple-900/30 shadow-md shadow-purple-500/10'
+                      : 'border-slate-700 bg-slate-800/50 hover:border-slate-500 hover:bg-slate-800'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 mb-1">
+                    <span className="text-lg">{p.icon}</span>
+                    <span className="font-semibold text-sm text-white truncate">{p.name}</span>
+                  </div>
+                  <p className="text-xs text-slate-400 line-clamp-1 mb-2">{p.description}</p>
+                  <div className="mt-auto flex flex-col gap-1">
+                    <span className={`text-[10px] px-2 py-0.5 rounded-full w-fit font-medium ${
+                      p.needsApiKey
+                        ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
+                        : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                    }`}>
+                      {p.needsApiKey ? 'API Key Required' : 'No Key Needed'}
+                    </span>
+                    {p.corsNote && (
+                      <p className="text-[10px] text-amber-300/80 leading-tight mt-0.5">{p.corsNote}</p>
+                    )}
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </div>
+
+        {/* 3. Endpoint URL */}
+        <div>
+          <label className="block text-sm font-medium text-slate-300 mb-2">LLM Endpoint URL</label>
+          <input
+            type="text"
+            value={endpoint}
+            onChange={e => {
+              setEndpoint(e.target.value);
+              if (setEndpointVerified) setEndpointVerified(false);
+            }}
+            placeholder="http://localhost:1234/v1"
+            className="w-full px-4 py-3 bg-slate-800 border border-slate-600 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-purple-500"
+          />
+          <p className="text-xs text-slate-500 mt-1">OpenAI-compatible API (LM Studio, Ollama, OpenAI, etc.)</p>
+        </div>
+
+        {/* 4. API Key */}
+        {showApiKey && (
+          <div>
+            <label className="block text-sm font-medium text-slate-300 mb-2">
+              API Key {selectedProvider?.needsApiKey && <span className="text-amber-400">*</span>}
+            </label>
+            <input
+              type="password"
+              value={apiKey}
+              onChange={e => setApiKey(e.target.value)}
+              placeholder="sk-... (for cloud endpoints)"
+              className="w-full px-4 py-3 bg-slate-800 border border-slate-600 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-purple-500"
+            />
+            <p className="text-xs text-slate-500 mt-1">
+              {selectedProvider?.needsApiKey ? 'Required for this cloud provider.' : 'Leave blank for local LLMs.'}
+            </p>
+          </div>
+        )}
+
+        {/* 5. Model Name & Search */}
+        <div>
+          <div className="flex items-center justify-between mb-2">
+            <label className="block text-sm font-medium text-slate-300">Model Name</label>
+            <button
+              type="button"
+              onClick={handleFetchModels}
+              disabled={!endpoint || searchingModels}
+              className="text-xs px-3 py-1 bg-purple-900/50 hover:bg-purple-800/50 border border-purple-500/30 text-purple-300 rounded-lg disabled:opacity-50 transition-all flex items-center gap-1 cursor-pointer"
+            >
+              <span>{searchingModels ? '⏳' : '🔍'}</span>
+              <span>{searchingModels ? 'Fetching Models...' : 'Fetch Models'}</span>
+            </button>
+          </div>
+          <input
+            type="text"
+            value={modelName}
+            onChange={e => {
+              setModelName(e.target.value);
+              if (setEndpointVerified) setEndpointVerified(false);
+            }}
+            placeholder="e.g., gpt-4o, llama-3.1-8b"
+            className="w-full px-4 py-3 bg-slate-800 border border-slate-600 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-purple-500"
+          />
+
+          {/* Fetched Models List */}
+          {showModelSearch && (
+            <div className="mt-2 p-3 bg-slate-800/90 border border-slate-700 rounded-lg max-h-48 overflow-y-auto space-y-1">
+              <div className="flex items-center justify-between text-xs text-slate-400 mb-1 border-b border-slate-700 pb-1">
+                <span>Available Models ({availableModels.length}):</span>
+                <button
+                  type="button"
+                  onClick={() => setShowModelSearch(false)}
+                  className="hover:text-white"
+                >
+                  ✕ Close
+                </button>
+              </div>
+              {availableModels.length > 0 ? (
+                availableModels.map((m, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => {
+                      setModelName(m);
+                      if (setEndpointVerified) setEndpointVerified(false);
+                      setShowModelSearch(false);
+                    }}
+                    className={`w-full text-left px-2.5 py-1.5 rounded text-xs truncate transition-all ${
+                      modelName === m
+                        ? 'bg-purple-600 text-white font-medium'
+                        : 'text-slate-300 hover:bg-slate-700'
+                    }`}
+                  >
+                    {m}
+                  </button>
+                ))
+              ) : (
+                <p className="text-xs text-slate-500 py-2 text-center">No models found or endpoint unreachable</p>
+              )}
+            </div>
+          )}
+
+          {/* Popular Models Suggestions */}
+          {selectedProvider?.popularModels?.length > 0 && (
+            <div className="mt-2.5">
+              <span className="text-xs text-slate-400">Popular models: </span>
+              <div className="flex flex-wrap gap-1.5 mt-1">
+                {selectedProvider.popularModels.map(pm => (
+                  <button
+                    key={pm}
+                    type="button"
+                    onClick={() => {
+                      setModelName(pm);
+                      if (setEndpointVerified) setEndpointVerified(false);
+                    }}
+                    className={`text-xs px-2.5 py-1 rounded-full border transition-all ${
+                      modelName === pm
+                        ? 'bg-purple-600 border-purple-500 text-white'
+                        : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:border-purple-500/50 hover:text-white'
+                    }`}
+                  >
+                    {pm}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* 6. Parameters */}
+        <div className="grid grid-cols-2 gap-4">
+          <div>
+            <label className="block text-sm font-medium text-slate-300 mb-2">Max Tokens</label>
+            <input
+              type="number"
+              value={maxCompletionTokens}
+              onChange={e => setMaxCompletionTokens(Number(e.target.value) || 4000)}
+              placeholder="4000"
+              min={100}
+              max={32000}
+              className="w-full px-4 py-3 bg-slate-800 border border-slate-600 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-purple-500"
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-slate-300 mb-2">Reasoning Effort</label>
+            <select
+              value={reasoningEffort}
+              onChange={e => setReasoningEffort(e.target.value)}
+              className="w-full px-4 py-3 bg-slate-800 border border-slate-600 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-purple-500"
+            >
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+            </select>
+          </div>
+        </div>
+
+        <label className="flex items-center gap-3 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={enableThinking}
+            onChange={e => setEnableThinking(e.target.checked)}
+            className="w-4 h-4 rounded bg-slate-700 border-slate-600 text-purple-600 focus:ring-purple-500"
+          />
+          <span className="text-sm text-slate-300">Enable thinking (reasoning models)</span>
+        </label>
+
+        {/* 7. Save Configuration & Test Connection */}
+        <div className="flex flex-col sm:flex-row gap-3">
+          <button
+            type="button"
+            onClick={handleSaveConfig}
+            className="flex-1 px-4 py-3 bg-slate-800 border border-purple-500/40 hover:border-purple-500 text-purple-300 rounded-lg font-semibold transition-all flex items-center justify-center gap-2"
+          >
+            <span>💾</span> Save Configuration
+          </button>
+          <button
+            type="button"
+            onClick={onTest}
+            disabled={testing || !endpoint || !modelName}
+            className="flex-1 px-4 py-3 bg-slate-700 border border-slate-600 rounded-lg font-semibold disabled:opacity-50 disabled:cursor-not-allowed hover:bg-slate-600 transition-all"
+          >
+            {testing ? 'Testing...' : 'Test Connection'}
+          </button>
+        </div>
+
+        {verified && <p className="text-center text-sm text-green-400">Connection successful!</p>}
+        {testError && <p className="text-center text-sm text-red-400">{testError}</p>}
+
+        {/* 8. Bottom Buttons */}
+        <div className="flex gap-3 pt-2">
+          <button
+            type="button"
+            onClick={onBack}
+            className="flex-1 px-4 py-3 bg-slate-800 border border-slate-600 rounded-lg hover:border-slate-500 transition-all"
+          >
+            Back
+          </button>
+          <button
+            type="button"
+            onClick={onCreate}
+            disabled={!verified}
+            className="flex-1 px-4 py-3 bg-gradient-to-r from-purple-600 to-pink-600 rounded-lg font-semibold disabled:opacity-50 disabled:cursor-not-allowed hover:from-purple-500 hover:to-pink-500 transition-all"
+          >
+            Create
+          </button>
+        </div>
+
+        {/* 9. Game Format Footer */}
         <div className="mt-8 bg-slate-800/50 rounded-xl p-4">
           <p className="text-sm font-semibold text-slate-300 mb-2">Game Format (3 rounds):</p>
           <div className="space-y-1 text-xs text-slate-400">
