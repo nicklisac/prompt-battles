@@ -9,32 +9,59 @@ export function useLLM() {
     setError(null);
 
     const maxCompletionTokens = options?.maxCompletionTokens ?? options?.max_completion_tokens ?? 4000;
-    const reasoningEffort = options?.reasoningEffort ?? options?.reasoning_effort ?? 'low';
+    const reasoningEffort = options?.reasoningEffort ?? options?.reasoning_effort;
 
     try {
       const headers = { 'Content-Type': 'application/json' };
       if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
+
+      // Build messages array - some servers don't support system messages
+      const messages = [];
+      if (systemPrompt) {
+        messages.push({ role: 'system', content: systemPrompt });
+      }
+      messages.push({ role: 'user', content: userPrompt });
+
       const body = {
         model: modelName,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
+        messages,
+        // Use both field names for compatibility - servers ignore what they don't need
+        max_tokens: maxCompletionTokens,
         max_completion_tokens: maxCompletionTokens,
+        temperature: 1,
       };
 
-      if (enableThinking) {
+      // Only add reasoning fields if explicitly enabled AND a reasoning effort is set
+      if (enableThinking && reasoningEffort) {
         body.reasoning_effort = reasoningEffort;
       }
 
-      const response = await fetch(`${endpoint}/chat/completions`, {
+      // Normalize endpoint: strip trailing slash to avoid double-slash URLs
+      const normalizedEndpoint = endpoint.replace(/\/+$/, '');
+      const url = `${normalizedEndpoint}/chat/completions`;
+
+      const response = await fetch(url, {
         method: 'POST',
         headers,
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(300000),
       });
 
-      if (!response.ok) throw new Error(`LLM error: ${response.status} ${response.statusText}`);
+      if (!response.ok) {
+        // Try to parse the server's error message for better diagnostics
+        let errorMessage = `LLM error: ${response.status} ${response.statusText}`;
+        try {
+          const errorData = await response.json();
+          if (errorData.error?.message) {
+            errorMessage = errorData.error.message;
+          } else if (errorData.error) {
+            errorMessage = typeof errorData.error === 'string' ? errorData.error : JSON.stringify(errorData.error);
+          }
+        } catch {
+          // If we can't parse the error response, use the status text
+        }
+        throw new Error(errorMessage);
+      }
 
       const data = await response.json();
       const msg = data.choices?.[0]?.message;
